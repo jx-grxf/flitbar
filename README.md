@@ -46,7 +46,7 @@ File search is off until you say yes. Flitbar then remembers the names of your f
 | CPU while hidden | 0 % | 0 % over 5 s |
 | Telemetry | none | none |
 
-Measured with `flitbar --bench` on a Ryzen 5 5600G and an RTX 2060 at 144 Hz with 100 % scaling, the file rows with `--example measure` and the real drives of that PC. The first row runs from a real key press until Windows has composed the window; the screen adds its own delay.
+Measured with `flitbar --bench` on a Ryzen 5 5600G and an RTX 2060 at 144 Hz with 100 % scaling, the file rows with `--example measure` and the real drives of that PC. The first row runs from a real key press until Windows has composed the window; the screen adds its own delay, and the window fades in over about a tenth of a second. You can type from the first moment.
 
 ## Roadmap
 
@@ -58,7 +58,8 @@ Measured with `flitbar --bench` on a Ryzen 5 5600G and an RTX 2060 at 144 Hz wit
 - [x] Calculator
 - [x] Three looks: glass, neutral and compact
 - [x] Installer without administrator rights, start with Windows
-- [x] A welcome for the first start, and a settings window
+- [x] A welcome for the first start, a settings window and an icon next to the clock
+- [x] Smooth motion that follows the animation switch of Windows
 - [ ] Updates from inside Flitbar
 - [ ] Screen reader support
 
@@ -92,7 +93,7 @@ cd flitbar
 cargo run --release
 ```
 
-Flitbar then waits in the background for <kbd>Alt</kbd>+<kbd>Space</kbd>. Type `settings` for the hotkey, the look and the drives, or `quit` to end it. `packaging\build.ps1` builds the installer, it needs [Inno Setup 6](https://jrsoftware.org/isinfo.php).
+Flitbar then waits in the background for <kbd>Alt</kbd>+<kbd>Space</kbd>. Click the gear or type `settings` for the hotkey, the look and the drives, or `quit` to end it. `packaging\build.ps1` builds the installer, it needs [Inno Setup 6](https://jrsoftware.org/isinfo.php).
 
 Ideas and bug reports are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
