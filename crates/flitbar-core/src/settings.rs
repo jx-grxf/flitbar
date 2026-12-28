@@ -4,6 +4,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::features::Features;
 use crate::updates::Channel;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +79,7 @@ pub struct Settings {
     pub editor: Option<String>,
     pub files: Files,
     pub updates: Updates,
+    pub features: Features,
 }
 
 impl Default for Settings {
@@ -91,6 +93,7 @@ impl Default for Settings {
             editor: None,
             files: Files::default(),
             updates: Updates::default(),
+            features: Features::default(),
         }
     }
 }

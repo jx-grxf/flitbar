@@ -21,6 +21,11 @@ impl TextField {
         &self.text
     }
 
+    /// Whether the cursor is behind the last character and nothing is selected.
+    pub fn at_end(&self) -> bool {
+        self.cursor == self.text.len() && self.selected().is_empty()
+    }
+
     pub fn clear(&mut self) {
         *self = Self::default();
     }
