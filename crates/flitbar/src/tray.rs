@@ -1,5 +1,6 @@
 //! The icon next to the clock.
 
+use flitbar_core::language::tr;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
@@ -7,7 +8,7 @@ use windows::Win32::UI::Shell::{
     NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
@@ -56,15 +57,15 @@ pub fn hide(window: HWND) {
 
 /// Shows the menu and waits for a choice. Runs a message loop of its own.
 pub fn menu(window: HWND, hotkey: &str) -> Option<Choice> {
-    let open = HSTRING::from(format!("Open Flitbar\t{hotkey}"));
+    let open = HSTRING::from(format!("{}\t{hotkey}", tr("Open Flitbar")));
     let mut mouse = POINT::default();
     // SAFETY: all strings live through the calls and the menu is destroyed at the end.
     let chosen = unsafe {
         let menu = CreatePopupMenu().ok()?;
         let _ = AppendMenuW(menu, MF_STRING, Choice::Open as usize, &open);
-        let _ = AppendMenuW(menu, MF_STRING, Choice::Settings as usize, w!("Settings"));
+        let _ = AppendMenuW(menu, MF_STRING, Choice::Settings as usize, &HSTRING::from(tr("Settings")));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(menu, MF_STRING, Choice::Quit as usize, w!("Quit"));
+        let _ = AppendMenuW(menu, MF_STRING, Choice::Quit as usize, &HSTRING::from(tr("Quit")));
         let _ = SetMenuDefaultItem(menu, Choice::Open as u32, 0);
         let _ = GetCursorPos(&mut mouse);
         // Without the focus the menu would stay open when someone clicks elsewhere.

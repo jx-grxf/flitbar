@@ -5,6 +5,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::features::Features;
+use crate::language::Language;
 use crate::updates::Channel;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +78,9 @@ pub struct Settings {
     /// Program that opens repositories. Without it Flitbar looks for VS Code.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
+    /// Without a choice it is the one of Windows, if Flitbar knows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<Language>,
     pub files: Files,
     pub updates: Updates,
     pub features: Features,
@@ -94,6 +98,7 @@ impl Default for Settings {
             files: Files::default(),
             updates: Updates::default(),
             features: Features::default(),
+            language: None,
         }
     }
 }

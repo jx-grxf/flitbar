@@ -1,5 +1,7 @@
 //! What can be done with selected files. Everything here only decides and calculates.
 
+use crate::language::fill;
+
 /// Something selected in Explorer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
@@ -171,7 +173,7 @@ pub fn describe(items: &[Item]) -> Option<String> {
             let end: String = name.chars().skip(count - 10).collect();
             Some(format!("{start}\u{2026}{end}"))
         }
-        items => Some(format!("{} items", items.len())),
+        items => Some(fill("{} items", &[&items.len()])),
     }
 }
 
@@ -249,6 +251,13 @@ mod tests {
 
     fn items(paths: &[&str]) -> Vec<Item> {
         paths.iter().map(|path| Item { path: (*path).into(), folder: path.ends_with("dir") }).collect()
+    }
+
+    #[test]
+    fn every_tool_is_translated() {
+        for text in ALL.iter().flat_map(|tool| [tool.name(), tool.detail()]).filter(|text| !text.is_empty()) {
+            assert!(crate::language::german(text).is_some(), "{text}");
+        }
     }
 
     #[test]

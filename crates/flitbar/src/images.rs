@@ -1,5 +1,6 @@
 //! Reading and writing pictures with the codecs of Windows.
 
+use flitbar_core::language::fill;
 use flitbar_core::tools::fit;
 use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::Graphics::Imaging::{
@@ -42,9 +43,9 @@ pub fn convert(path: &str, format: Format, most: u32) -> std::result::Result<Enc
         let apple = ["heic", "heif"].contains(&flitbar_core::tools::extension(path).as_str());
         match error.code() {
             code if NO_CODEC.contains(&code) && apple => {
-                format!("{name}: install the free HEIF Image Extensions from the Microsoft Store first")
+                fill("{}: install the free HEIF Image Extensions from the Microsoft Store first", &[&name])
             }
-            code if NO_CODEC.contains(&code) => format!("{name}: Windows cannot read this kind of picture"),
+            code if NO_CODEC.contains(&code) => fill("{}: Windows cannot read this kind of picture", &[&name]),
             _ => format!("{name}: {}", error.message()),
         }
     })

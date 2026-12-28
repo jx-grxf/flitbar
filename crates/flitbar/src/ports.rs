@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use flitbar_core::language::fill;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, NO_ERROR};
 use windows::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
@@ -85,7 +86,7 @@ pub fn process_path(id: u32) -> Option<String> {
 pub fn end_owner(port: u16, id: u32) -> Result<(), String> {
     let process = Process::open(id, PROCESS_TERMINATE).map_err(|error| error.message())?;
     if !listening().contains(&(port, id)) {
-        return Err(format!("Port {port} is already free"));
+        return Err(fill("Port {} is already free", &[&port]));
     }
     // SAFETY: the handle is open with the right to terminate.
     unsafe { TerminateProcess(process.0, 1) }.map_err(|error| error.message())

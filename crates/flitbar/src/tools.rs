@@ -5,6 +5,7 @@ use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use flitbar_core::language::{self, Language, fill, tr};
 use flitbar_core::tools::{Item, Page, Tool, extension, free_path, pdf, read_job, split, stem, write_job};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
@@ -13,6 +14,8 @@ use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 use windows::core::HSTRING;
 
 use crate::images::{self, Encoded, Format};
+
+const LANGUAGE: &str = "FLITBAR_LANGUAGE";
 
 type Outcome<T> = Result<T, String>;
 
@@ -31,6 +34,8 @@ pub fn run(tool: Tool, items: &[Item], step: &dyn Fn(usize)) -> Outcome<()> {
     let program = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut child = Command::new(program)
         .arg("--tool")
+        // The other process does not read the settings.
+        .env(LANGUAGE, if language::current() == Language::German { "de" } else { "en" })
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -51,11 +56,14 @@ pub fn run(tool: Tool, items: &[Item], step: &dyn Fn(usize)) -> Outcome<()> {
         return Ok(());
     }
     let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    Err(if message.is_empty() { format!("{} did not finish", tool.name()) } else { message })
+    Err(if message.is_empty() { fill("{} did not finish", &[&tr(tool.name())]) } else { message })
 }
 
 /// The other side of `run`. Shows the new files in Explorer at the end.
 pub fn work_off() -> Outcome<()> {
+    if std::env::var(LANGUAGE).is_ok_and(|language| language == "de") {
+        language::choose(Language::German);
+    }
     let job = std::io::read_to_string(std::io::stdin()).map_err(|error| error.to_string())?;
     let (tool, items) = read_job(&job).ok_or("This option is only for Flitbar itself")?;
     // SAFETY: COM is balanced on this thread, and all COM objects are dropped in between.
@@ -79,9 +87,9 @@ fn work(tool: Tool, items: &[Item], created: &mut Vec<String>) -> Outcome<()> {
             let picture = images::convert(path, if png { Format::Png } else { Format::Jpeg }, SMALL)?;
             let before = std::fs::metadata(path).map_or(u64::MAX, |file| file.len());
             if picture.bytes.len() as u64 >= before {
-                return Err(format!("{} is already small", split(path).1));
+                return Err(fill("{} is already small", &[&split(path).1]));
             }
-            let name = format!("{} small", stem(path));
+            let name = fill("{} small", &[&stem(path)]);
             created.push(save(split(path).0, &name, if png { "png" } else { "jpg" }, &picture.bytes)?);
             Ok(())
         }),
@@ -107,12 +115,12 @@ fn work(tool: Tool, items: &[Item], created: &mut Vec<String>) -> Outcome<()> {
                 })
                 .map(|picture| picture.map(|Encoded { bytes, width, height }| Page { jpeg: bytes, width, height }))
                 .collect();
-            let (folder, name) = target(items, "Pictures");
+            let (folder, name) = target(items, tr("Pictures"));
             created.push(save(folder, name, "pdf", &pdf(&pages?))?);
             Ok(())
         }
         Tool::Zip => {
-            let (folder, name) = target(items, "Archive");
+            let (folder, name) = target(items, tr("Archive"));
             let archive = free_path(folder, name, "zip", |path| Path::new(path).exists());
             // Without the option umlauts only survive on computers with the same language.
             let mut arguments: Vec<String> =

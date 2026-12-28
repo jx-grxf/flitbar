@@ -31,6 +31,8 @@ pub struct View<'a> {
     pub selected: usize,
     /// Where the highlight is, in rows. Between two rows while it moves.
     pub highlight: f32,
+    /// From 0 when the rows appear to 1.
+    pub appear: f32,
     /// Whether the mouse is over the way to the settings.
     pub gear: bool,
     /// What Enter does with the selected row.
@@ -127,13 +129,18 @@ impl Renderer {
         if !view.rows.is_empty() {
             let top = metrics.bar + crate::theme::FOOT / 2.0 + view.highlight * metrics.row;
             let (right, bottom) = (metrics.width - MARGIN, top + metrics.row - 1.0);
+            self.canvas.fade(view.appear);
             self.canvas.fill(MARGIN, top + 1.0, right, bottom, 8.0, theme.selection);
         }
         for (index, row) in view.rows.iter().enumerate() {
             let selected = index == view.selected;
-            let top = metrics.bar + crate::theme::FOOT / 2.0 + index as f32 * metrics.row;
+            // One after the other, and readable from the first frame.
+            let there = (view.appear * (1.0 + 0.12 * view.rows.len() as f32) - 0.12 * index as f32).clamp(0.0, 1.0);
+            let opacity = 0.35 + 0.65 * there;
+            self.canvas.fade(opacity);
+            let top = metrics.bar + crate::theme::FOOT / 2.0 + index as f32 * metrics.row + (1.0 - there) * 6.0;
             let left = MARGIN + 10.0;
-            self.draw_icon(view, row, left, top + (metrics.row - metrics.icon) / 2.0, selected)?;
+            self.draw_icon(view, row, left, top + (metrics.row - metrics.icon) / 2.0, selected, opacity)?;
 
             let right = metrics.width - MARGIN - 12.0;
             let side = if selected && !view.hint.is_empty() {
@@ -178,6 +185,7 @@ impl Renderer {
             }
             self.canvas.text_at(&title, left, top, theme.text);
         }
+        self.canvas.fade(1.0);
         Ok(())
     }
 
@@ -233,7 +241,7 @@ impl Renderer {
         Ok(())
     }
 
-    fn draw_icon(&mut self, view: &View, row: &Row, left: f32, top: f32, selected: bool) -> Result<()> {
+    fn draw_icon(&mut self, view: &View, row: &Row, left: f32, top: f32, selected: bool, opacity: f32) -> Result<()> {
         let size = view.metrics.icon;
         let area = D2D_RECT_F { left, top, right: left + size, bottom: top + size };
         let glyph = match row.icon {
@@ -254,7 +262,7 @@ impl Renderer {
                 }
                 let mode = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
                 // SAFETY: see `draw`.
-                unsafe { self.canvas.context.DrawBitmap(&self.bitmaps[&id], Some(&area), 1.0, mode, None, None) };
+                unsafe { self.canvas.context.DrawBitmap(&self.bitmaps[&id], Some(&area), opacity, mode, None, None) };
                 return Ok(());
             }
         };

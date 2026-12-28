@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use flitbar_core::language::{fill, tr};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_MORE_DATA, FILETIME, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WIN32_ERROR, WPARAM,
 };
@@ -67,7 +68,7 @@ unsafe fn list(session: u32) -> Result<Vec<RM_PROCESS_INFO>, String> {
         }
         infos.resize(needed as usize + 2, RM_PROCESS_INFO::default());
     }
-    Err("Windows cannot tell right now".into())
+    Err(tr("Windows cannot tell right now").into())
 }
 
 fn blocker(info: &RM_PROCESS_INFO) -> Blocker {
@@ -100,7 +101,7 @@ pub fn close(blocker: &Blocker) -> Result<(), String> {
         let [created, exited, kernel, user] = &mut times;
         GetProcessTimes(process.0, created, exited, kernel, user).map_err(|error| error.message())?;
         if ticks(times[0]) != blocker.since {
-            return Err(format!("{} is already closed", blocker.name));
+            return Err(fill("{} is already closed", &[&blocker.name]));
         }
         let mut windows = Windows { process: blocker.id, found: Vec::new() };
         let _ = EnumWindows(Some(collect), LPARAM((&raw mut windows) as isize));
@@ -115,7 +116,7 @@ pub fn close(blocker: &Blocker) -> Result<(), String> {
         if WaitForSingleObject(process.0, patience) == WAIT_OBJECT_0 {
             Ok(())
         } else {
-            Err(format!("{} is still open. It may be asking about unsaved work", blocker.name))
+            Err(fill("{} is still open. It may be asking about unsaved work", &[&blocker.name]))
         }
     }
 }

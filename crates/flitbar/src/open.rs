@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use flitbar_core::convert::encode_url;
+use flitbar_core::language::tr;
 use windows::Win32::Foundation::{ERROR_CANCELLED, GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::DataExchange::{
@@ -75,9 +76,9 @@ pub fn run_project(path: &str, command: &str) -> std::result::Result<(), String>
 /// What Enter does with a repository, in words.
 pub fn repository_hint(editor: Option<&str>) -> &'static str {
     match editor {
-        Some(_) => "Open in editor",
-        None if find_editor().is_some() => "Open in VS Code",
-        None => "Open folder",
+        Some(_) => tr("Open in editor"),
+        None if find_editor().is_some() => tr("Open in VS Code"),
+        None => tr("Open folder"),
     }
 }
 

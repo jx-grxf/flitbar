@@ -5,6 +5,7 @@
 
 use std::time::{Duration, Instant};
 
+use flitbar_core::language::fill;
 use flitbar_core::settings::Hotkey;
 use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, FILETIME, HWND, WIN32_ERROR};
 use windows::Win32::System::Registry::{
@@ -180,12 +181,12 @@ pub fn restart_explorer() -> Outcome {
             let folder = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
             std::process::Command::new(format!(r"{folder}\explorer.exe"))
                 .spawn()
-                .map_err(|error| format!("Explorer does not start: {error}"))?;
+                .map_err(|error| fill("Explorer does not start: {}", &[&error]))?;
             break;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    result.map_err(|error| format!("The taskbar could not restart: {error}. Signing out and in does the same"))
+    result.map_err(|error| fill("The taskbar could not restart: {}. Signing out and in does the same", &[&error]))
 }
 
 fn has_taskbar() -> bool {

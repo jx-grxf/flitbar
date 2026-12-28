@@ -12,6 +12,7 @@ use std::time::Instant;
 
 use flitbar_core::convert::encode_url;
 use flitbar_core::features::Feature;
+use flitbar_core::language::{self, fill, tr};
 use flitbar_core::motion::Motion;
 use flitbar_core::settings::{Hotkey, Settings};
 use flitbar_core::updates::PROJECT;
@@ -591,7 +592,7 @@ impl Panel {
     /// Writes the settings and tells the search window to read them.
     fn save(&mut self, settings: Settings, speed: Speed) {
         if let Err(error) = self.store.save_settings(&settings) {
-            self.facts.problem = Some(format!("Settings: {error}"));
+            self.facts.problem = Some(fill("Settings: {}", &[&error]));
         } else {
             if settings.files != self.facts.settings.files {
                 // First, so the speed chosen here counts. The search window sends the same settings again.
@@ -640,6 +641,10 @@ impl Panel {
                 self.time = 0.0;
             }
             Action::Tray(on) => settings.tray = on,
+            Action::Language(language) => {
+                settings.language = Some(language);
+                language::choose(language);
+            }
             Action::Look(look) => settings.look = look,
             Action::Start(start) => settings.start = start,
             Action::Autostart(on) => {
@@ -798,7 +803,8 @@ impl Panel {
         };
         // The same rules as for the settings file. Keys without a name come back different or not at all.
         if hotkey.to_string().parse() != Ok(hotkey) {
-            self.facts.problem = Some("Use Ctrl, Alt or Win together with a letter, a digit, Space or an F key".into());
+            self.facts.problem =
+                Some(tr("Use Ctrl, Alt or Win together with a letter, a digit, Space or an F key").into());
             self.arrange();
             return self.draw();
         }
@@ -809,7 +815,7 @@ impl Panel {
             free.is_ok()
         };
         if !free {
-            self.facts.problem = Some(format!("Another app uses {hotkey}"));
+            self.facts.problem = Some(fill("Another app uses {}", &[&hotkey]));
             self.arrange();
             return self.draw();
         }
