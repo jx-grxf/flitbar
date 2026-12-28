@@ -4,6 +4,8 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::updates::Channel;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Look {
@@ -45,6 +47,22 @@ impl Default for Files {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Updates {
+    /// Whether Flitbar looks for a newer version once a day.
+    pub daily: bool,
+    /// Without a choice it is the channel the running version comes from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel: Option<Channel>,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Self { daily: true, channel: None }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Settings {
@@ -59,6 +77,7 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
     pub files: Files,
+    pub updates: Updates,
 }
 
 impl Default for Settings {
@@ -71,6 +90,7 @@ impl Default for Settings {
             tray: true,
             editor: None,
             files: Files::default(),
+            updates: Updates::default(),
         }
     }
 }

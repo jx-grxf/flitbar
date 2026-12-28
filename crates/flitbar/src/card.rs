@@ -71,6 +71,8 @@ const MOST_ITEMS: usize = 6;
 type Outcome = std::result::Result<(), String>;
 
 enum State {
+    /// A question with "yes" on the left and "later" on the right. The window gets the message for a yes.
+    Offer(HWND, u32),
     Running,
     Done(Instant),
     Failed(Instant, String),
@@ -216,6 +218,8 @@ struct Card {
     /// Files are held above it.
     offered: bool,
     hover: Spot,
+    /// Whether the mouse is in the right half.
+    right: bool,
     pressed: Option<(Spot, POINT)>,
     fade: Motion,
     /// Where the light on the bars is, from 0 to 1.
@@ -261,6 +265,18 @@ pub fn work(
             let result = job(&|done| tell(News::Step(id, done)));
             tell(News::End(id, result));
         });
+        card.refresh();
+    })
+}
+
+/// Asks something. A yes posts `message` to `window`, anything else just takes the question away.
+pub fn offer(look: Look, title: String, window: HWND, message: u32) -> Result<()> {
+    with(look, |card| {
+        // The same question twice helps nobody.
+        card.jobs.retain(|job| !matches!(job.state, State::Offer(..)));
+        card.last_id += 1;
+        let (id, state) = (card.last_id, State::Offer(window, message));
+        card.jobs.push(Job { id, title, done: 0, total: 0, bar: Motion::at(0.0), state });
         card.refresh();
     })
 }
@@ -576,6 +592,7 @@ impl Card {
             covered: false,
             offered: false,
             hover: Spot::Nothing,
+            right: false,
             pressed: None,
             fade: Motion::at(0.0),
             sweep: 0.0,
@@ -617,6 +634,11 @@ impl Card {
                             return Some(After::Drag(paths));
                         }
                     }
+                }
+                let right = point.x as f32 / self.scale > WIDTH / 2.0;
+                if right != self.right {
+                    self.right = right;
+                    self.hover = Spot::Nothing;
                 }
                 self.point_at(self.spot(point));
                 let mut track = TRACKMOUSEEVENT {
@@ -700,6 +722,14 @@ impl Card {
                     self.shelf.remove(index);
                 }
             }
+            Spot::Job(index) if matches!(self.jobs.get(index), Some(Job { state: State::Offer(..), .. })) => {
+                if let State::Offer(window, message) = self.jobs.remove(index).state
+                    && !self.right
+                {
+                    // SAFETY: posting to a window that is gone fails without side effects.
+                    let _ = unsafe { PostMessageW(Some(window), message, WPARAM(0), LPARAM(0)) };
+                }
+            }
             Spot::Job(index) if self.jobs.get(index).is_some_and(|job| !matches!(job.state, State::Running)) => {
                 self.jobs.remove(index);
             }
@@ -757,11 +787,11 @@ impl Card {
     fn tidy(&mut self) {
         let before = self.jobs.len();
         self.jobs.retain(|job| match &job.state {
-            State::Running => true,
+            State::Running | State::Offer(..) => true,
             State::Done(since) => since.elapsed() < DONE_STAYS,
             State::Failed(since, _) => since.elapsed() < FAILED_STAYS,
         });
-        if self.jobs.iter().all(|job| matches!(job.state, State::Running)) {
+        if self.jobs.iter().all(|job| matches!(job.state, State::Running | State::Offer(..))) {
             // SAFETY: our own window.
             let _ = unsafe { KillTimer(Some(self.window), TIDY) };
         }
@@ -902,6 +932,7 @@ impl Card {
             let top = index as f32 * JOB;
             let right = WIDTH - PAD;
             let side = match &job.state {
+                State::Running if job.total == 100 => format!("{} %", job.done),
                 State::Running if job.total > 1 => format!("{} of {}", job.done, job.total),
                 State::Done(_) => "Done".to_owned(),
                 _ => String::new(),
@@ -919,6 +950,25 @@ impl Card {
             if let State::Failed(_, message) = &job.state {
                 let message = canvas.layout(message, &face.message, WIDTH - 2.0 * PAD, 30.0)?;
                 canvas.text_at(&message, PAD, top + 32.0, theme.accent);
+                continue;
+            }
+            if let State::Offer(..) = &job.state {
+                let over = self.hover == Spot::Job(index);
+                let middle = WIDTH / 2.0;
+                for (text, left, right, chosen) in
+                    [("Update now", PAD, middle - 4.0, !self.right), ("Later", middle + 4.0, right, self.right)]
+                {
+                    let strong = text != "Later";
+                    let back = match (strong, over && chosen) {
+                        (true, true) => theme.accent,
+                        (true, false) | (false, true) => theme.selection,
+                        (false, false) => theme.line,
+                    };
+                    canvas.fill(left, top + 34.0, right, top + JOB - 2.0, 6.0, back);
+                    let text = canvas.layout(text, &face.detail, right - left, JOB - 36.0)?;
+                    let color = if strong && over && chosen { theme.on_accent } else { theme.text };
+                    canvas.text_at(&text, left + (right - left - width(&text)?) / 2.0, top + 34.0, color);
+                }
                 continue;
             }
             let (from, to) = (top + 42.0, top + 46.0);

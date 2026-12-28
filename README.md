@@ -12,12 +12,12 @@ A launcher and file search for Windows 11, native and written in Rust.
 ![Rust](https://img.shields.io/badge/Rust-2024-ff7a45)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Why](#why) · [Goals](#goals) · [Roadmap](#roadmap) · [Build](#build)
+[Why](#why) · [Install](#install) · [Goals](#goals) · [Roadmap](#roadmap) · [Build](#build)
 
 </div>
 
 > [!NOTE]
-> Flitbar is in early development. There is no download yet, but you can build it. A ticked box works today, the rest are plans.
+> Flitbar is in beta. A ticked box works today, the rest are plans.
 
 <div align="center">
 <img src="assets/calculator.png" alt="Flitbar with the calculation (3,5+2)*12 and the result 66" width="720">
@@ -34,6 +34,21 @@ Flitbar takes the Spotlight idea and builds it directly on Windows: Win32 for th
 </div>
 
 File search is off until you say yes. Flitbar then remembers the names of your files, not what is in them, and the list never leaves your PC.
+
+## Install
+
+Download `flitbar-…-setup.exe` from the [releases](https://github.com/jx-grxf/flitbar/releases) and start it. It needs Windows 11 and no administrator rights. The installer is not signed yet, so Windows may warn: choose **More info**, then **Run anyway**.
+
+There are two channels, and you can switch in the settings under **About**:
+
+- **Stable** for everyone
+- **Beta** gets new things first, built from the `dev` branch
+
+Once a day Flitbar asks GitHub whether there is a newer version. It never installs one without your click, and you can switch the check off. Nothing else is sent anywhere, except a web search you start yourself.
+
+<div align="center">
+<img src="assets/about.png" alt="The About page with the version, the update channel and links" width="620">
+</div>
 
 ## Goals
 
@@ -64,7 +79,7 @@ Measured with `flitbar --bench` on a Ryzen 5 5600G and an RTX 2060 at 144 Hz wit
 - [x] Windows settings such as Bluetooth or sound, dark mode, lock, restart and shut down
 - [x] Takes the place of the Windows search in the taskbar and on <kbd>Win</kbd>+<kbd>S</kbd>, and gives it back when you switch it off or uninstall
 - [x] Smooth motion that follows the animation switch of Windows
-- [ ] Updates from inside Flitbar
+- [x] Updates from inside Flitbar, with a stable and a beta channel
 - [ ] Screen reader support
 
 **0.2: files**

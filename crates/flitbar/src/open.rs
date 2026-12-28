@@ -10,6 +10,7 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, Result, w};
@@ -83,14 +84,35 @@ fn find_editor() -> Option<PathBuf> {
 }
 
 pub fn web_search(text: &str) -> String {
-    let mut address = String::from("https://www.google.com/search?q=");
+    format!("https://www.google.com/search?q={}", web_escape(text))
+}
+
+/// Text as a part of a web address.
+pub fn web_escape(text: &str) -> String {
+    let mut escaped = String::new();
     for byte in text.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => address.push(byte as char),
-            _ => address.push_str(&format!("%{byte:02X}")),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => escaped.push(byte as char),
+            _ => escaped.push_str(&format!("%{byte:02X}")),
         }
     }
-    address
+    escaped
+}
+
+/// For bug reports, for example `11 25H2, build 26200`.
+pub fn windows_version() -> String {
+    let read = |name: PCWSTR| {
+        let mut text = [0u16; 64];
+        let mut size = size_of_val(&text) as u32;
+        let key = w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+        let buffer = Some(text.as_mut_ptr().cast());
+        // SAFETY: `size` is the size of the buffer in bytes, and the text always ends with a zero.
+        let result =
+            unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key, name, RRF_RT_REG_SZ, None, buffer, Some(&mut size)) };
+        let end = text.iter().position(|&unit| unit == 0).unwrap_or(0);
+        if result.is_ok() { String::from_utf16_lossy(&text[..end]) } else { "?".to_owned() }
+    };
+    format!("11 {}, build {}", read(w!("DisplayVersion")), read(w!("CurrentBuildNumber")))
 }
 
 /// Closes the clipboard again on every way out.

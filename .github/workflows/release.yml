@@ -24,4 +24,10 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME (Get-ChildItem target\installer -File).FullName --title $env:GITHUB_REF_NAME --generate-notes
+        run: |
+          $files = (Get-ChildItem target\installer -File).FullName
+          # Betas are only offered to those who chose the beta channel.
+          $kind = if ($env:GITHUB_REF_NAME.Contains('-')) { '--prerelease' } else { '--latest' }
+          $notes = "packaging\notes\$env:GITHUB_REF_NAME.md"
+          $text = if (Test-Path $notes) { '--notes-file', $notes } else { '--generate-notes' }
+          gh release create $env:GITHUB_REF_NAME $files --title "Flitbar $($env:GITHUB_REF_NAME.TrimStart('v'))" $kind @text

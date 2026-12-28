@@ -1,6 +1,7 @@
 //! What is on each page and where. No Windows calls, so it can be tested.
 
 use flitbar_core::settings::{Look, Settings, Start};
+use flitbar_core::updates::{Channel, Status, Version};
 
 use crate::files::State;
 
@@ -55,6 +56,12 @@ pub enum Action {
     DefaultExclusions,
     OpenFile,
     OpenProject,
+    ReportBug,
+    WhatsNew,
+    LookForUpdate,
+    Update,
+    Channel(Channel),
+    Daily(bool),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -129,6 +136,11 @@ pub enum Part {
         look: Look,
         selected: bool,
     },
+    /// An icon above its name.
+    Tile {
+        icon: char,
+        text: String,
+    },
     /// A line with a button at its right end.
     Line {
         text: String,
@@ -179,6 +191,8 @@ pub struct Facts {
     pub capturing: bool,
     pub problem: Option<String>,
     pub drives: Vec<DriveLine>,
+    pub version: Version,
+    pub update: Status,
 }
 
 struct Builder {
@@ -413,24 +427,7 @@ fn settings(facts: &Facts) -> Vec<Item> {
         }
         Page::Files => files(&mut page, facts),
         Page::Taskbar => taskbar(&mut page, facts),
-        Page::About => {
-            page.title("Flitbar", false);
-            page.text(&format!("Version {}", env!("CARGO_PKG_VERSION")), 1, false);
-            page.text("Nothing you type or own leaves this PC, unless you start a web search.", 1, false);
-            page.top += 6.0;
-            let line = |text: &str, detail: &str, button: &str| Part::Line {
-                text: text.into(),
-                detail: detail.into(),
-                button: button.into(),
-            };
-            page.add(56.0, 8.0, line("Source code", "github.com/jx-grxf/flitbar", "Open"), Some(Action::OpenProject));
-            page.add(
-                56.0,
-                8.0,
-                line("Welcome", "Go through the first steps again", "Show"),
-                Some(Action::Go(Page::Hello)),
-            );
-        }
+        Page::About => about(&mut page, facts),
         _ => {
             page.title("General", false);
             page.heading("Hotkey");
@@ -475,6 +472,67 @@ fn taskbar(page: &mut Builder, facts: &Facts) {
         2,
         false,
     );
+}
+
+fn about(page: &mut Builder, facts: &Facts) {
+    let channel = facts.settings.updates.channel.unwrap_or(facts.version.channel());
+    page.add(88.0, 6.0, Part::Logo, None);
+    page.title("Flitbar", true);
+    let kind = if facts.version.is_beta() { "Beta" } else { "Stable" };
+    page.text(&format!("Version {}  \u{00B7}  {kind}", facts.version), 1, true);
+    page.top += 4.0;
+
+    let line =
+        |text: String, detail: &str, button: &str| Part::Line { text, detail: detail.into(), button: button.into() };
+    let busy = |text: &str| Part::Status { text: text.into(), busy: true };
+    let (part, action) = match &facts.update {
+        Status::Unknown => (
+            line("Updates".into(), "See if there is a newer version", "Check for updates"),
+            Some(Action::LookForUpdate),
+        ),
+        Status::Checking => (busy("Looking for updates"), None),
+        Status::Newest => {
+            let detail = if channel == Channel::Beta { "Beta channel" } else { "Stable channel" };
+            (line("You have the newest version".into(), detail, "Check again"), Some(Action::LookForUpdate))
+        }
+        Status::Ready(release) => {
+            let detail = format!("{} MB. Flitbar restarts by itself", (release.size >> 20).max(1));
+            (line(format!("Flitbar {} is here", release.version), &detail, "Update now"), Some(Action::Update))
+        }
+        Status::Loading => (busy("Getting the new version"), None),
+        Status::Failed(message) => {
+            (line("That did not work".into(), message, "Try again"), Some(Action::LookForUpdate))
+        }
+    };
+    page.add(56.0, 10.0, part, action);
+    let choice = |icon, text: &str, detail: &str, own: Channel| {
+        let part = Part::Choice { icon, text: text.into(), detail: detail.into(), selected: own == channel };
+        (part, Some(Action::Channel(own)))
+    };
+    page.row(
+        58.0,
+        10.0,
+        vec![
+            choice('\u{E73E}', "Stable", "Tested, for everyone", Channel::Stable),
+            choice('\u{E945}', "Beta", "New things first", Channel::Beta),
+        ],
+    );
+    let daily = facts.settings.updates.daily;
+    let detail = "Once a day. Nothing is installed without your click";
+    page.switch("Look for updates", detail, daily, Action::Daily(!daily));
+    page.top += 2.0;
+    let tile = |icon, text: &str, action| (Part::Tile { icon, text: text.into() }, Some(action));
+    page.row(
+        74.0,
+        10.0,
+        vec![
+            tile('\u{E943}', "GitHub", Action::OpenProject),
+            tile('\u{EBE8}', "Report a bug", Action::ReportBug),
+            tile('\u{E789}', "What's new", Action::WhatsNew),
+            tile('\u{E76E}', "Welcome", Action::Go(Page::Hello)),
+        ],
+    );
+    page.text("No tracking, no account. Open source under the MIT license.", 1, true);
 }
 
 fn files(page: &mut Builder, facts: &Facts) {
@@ -535,6 +593,8 @@ mod tests {
                 drive("D:\\", true, false, None),
                 drive("E:\\", false, true, Some(State::Scanning(1000))),
             ],
+            version: "0.2.0-beta.1".parse().unwrap(),
+            update: Status::Unknown,
         }
     }
 
@@ -570,6 +630,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn about_follows_the_version_until_a_channel_is_chosen() {
+        let mut facts = facts(Page::About);
+        let selected = |facts: &Facts| {
+            let items = items(facts);
+            let chosen = items.into_iter().find(|item| matches!(item.part, Part::Choice { selected: true, .. }));
+            chosen.unwrap().action.unwrap()
+        };
+        assert_eq!(selected(&facts), Action::Channel(Channel::Beta));
+        facts.settings.updates.channel = Some(Channel::Stable);
+        assert_eq!(selected(&facts), Action::Channel(Channel::Stable));
+        let height = items(&facts).iter().map(|item| item.area.top + item.area.height).fold(0.0, f32::max);
+        assert!(height <= HEIGHT, "About fits without scrolling, not {height}");
     }
 
     #[test]

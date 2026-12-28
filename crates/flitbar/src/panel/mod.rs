@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use flitbar_core::motion::Motion;
 use flitbar_core::settings::{Hotkey, Settings};
+use flitbar_core::updates::PROJECT;
 use flitbar_index::Speed;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -42,15 +43,14 @@ use crate::catalog::{self, Loaded, Pixels};
 use crate::files::{Files, State, drives, wanted};
 use crate::store::Store;
 use crate::theme::Theme;
-use crate::window::{CHECK_SETTINGS, HOTKEY_PAUSE, SHOW, animations, modifiers};
-use crate::{autostart, open, windows_search};
+use crate::window::{CHECK_SETTINGS, HOTKEY_PAUSE, SHOW, UPDATE, animations, modifiers};
+use crate::{autostart, open, update, windows_search};
 
 const CLASS: PCWSTR = w!("FlitbarPanel");
 const LOADED: u32 = WM_APP;
 const TIMER: usize = 1;
 const TRY_HOTKEY: i32 = 1;
 const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0);
-const PROJECT: &str = "https://github.com/jx-grxf/flitbar";
 
 struct Panel {
     window: HWND,
@@ -160,6 +160,8 @@ fn create(main: HWND, store: Store, files: Files, page: Page, problem: Option<St
             capturing: false,
             problem,
             drives: Vec::new(),
+            version: update::version(),
+            update: update::status(),
         },
         items: Vec::new(),
         painter: None,
@@ -375,7 +377,10 @@ impl Panel {
 
     /// Runs a few times per second, but only while the window is open.
     fn look_around(&mut self) {
-        let changed = self.read_states();
+        let update = update::status();
+        let news = update != self.facts.update;
+        self.facts.update = update;
+        let changed = self.read_states() | news;
         if changed {
             self.arrange();
         }
@@ -633,6 +638,32 @@ impl Panel {
                     std::process::Command::new("notepad.exe").arg(path).spawn().map(drop).map_err(|e| e.to_string())
                 });
             }
+            Action::ReportBug => {
+                let address = format!(
+                    "{PROJECT}/issues/new?template=bug.yml&version={}&windows={}",
+                    self.facts.version,
+                    open::web_escape(&open::windows_version())
+                );
+                return self.start(move || open::shell(&address, false));
+            }
+            Action::WhatsNew => return self.start(|| open::shell(&format!("{PROJECT}/releases"), false)),
+            Action::LookForUpdate => {
+                let channel = settings.updates.channel.unwrap_or(self.facts.version.channel());
+                std::thread::spawn(move || update::check(channel));
+                return;
+            }
+            Action::Update => {
+                // The search window does it, so it goes on if this one closes.
+                // SAFETY: posting to a window of our own.
+                let _ = unsafe { PostMessageW(Some(self.main), UPDATE, WPARAM(0), LPARAM(0)) };
+                return;
+            }
+            Action::Channel(channel) => {
+                settings.updates.channel = Some(channel);
+                // What was found may not fit the other channel.
+                std::thread::spawn(move || update::check(channel));
+            }
+            Action::Daily(on) => settings.updates.daily = on,
             Action::OpenProject => return self.start(|| open::shell(PROJECT, false)),
         }
         self.save(settings, speed);

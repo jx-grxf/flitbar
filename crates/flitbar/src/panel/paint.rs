@@ -155,9 +155,11 @@ impl Painter {
         match &item.part {
             Part::Logo => {
                 if let Some(logo) = &self.logo {
-                    let size = area.height;
+                    // It grows into its place while the page comes in.
+                    let size = area.height * (0.7 + 0.3 * scene.page);
                     let left = area.left + (area.width - size) / 2.0;
-                    let target = rect(&Area { left, width: size, ..*area });
+                    let top = area.top + (area.height - size) / 2.0;
+                    let target = rect(&Area { left, top, width: size, height: size });
                     let mode = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
                     // SAFETY: between `begin` and `end`.
                     unsafe { self.canvas.context.DrawBitmap(logo, Some(&target), opacity, mode, None, None) };
@@ -207,6 +209,14 @@ impl Painter {
                 let glyph = Area { left: area.left + 14.0, width: 34.0, ..*area };
                 self.write(icon.encode_utf8(&mut [0; 4]), &self.glyph, glyph, theme.accent)?;
                 self.two_lines(theme, area, area.left + 62.0, PAD, text, detail)?;
+            }
+            Part::Tile { icon, text } => {
+                self.surface(area, card);
+                let glyph = Area { top: area.top + 8.0, height: 36.0, ..*area };
+                self.write(icon.encode_utf8(&mut [0; 4]), &self.glyph, glyph, theme.accent)?;
+                let layout = self.canvas.layout(text, &self.detail, area.width - 8.0, 24.0)?;
+                let left = area.left + (area.width - width(&layout)?) / 2.0;
+                self.canvas.text_at(&layout, left, area.top + area.height - 31.0, theme.text);
             }
             Part::LookCard { look, selected } => self.look(theme, area, *look, *selected, card)?,
             Part::Line { text, detail, button } => {
