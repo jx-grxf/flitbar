@@ -87,10 +87,14 @@ begin
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
+var
+  Code: Integer;
 begin
   if Step = usUninstall then
   begin
     QuitFlitbar;
+    // The Windows search gets its button and Win+S back.
+    Exec(ExpandConstant('{app}\flitbar.exe'), '--restore', '', SW_HIDE, ewWaitUntilTerminated, Code);
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Flitbar');
   end;
   if (Step = usPostUninstall) and not UninstallSilent then

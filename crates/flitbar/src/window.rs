@@ -34,7 +34,7 @@ use crate::search::{Action, Command, Row, Search};
 use crate::store::Store;
 use crate::theme::{Metrics, Theme};
 use crate::tray::{self, Choice};
-use crate::{autostart, open, ports};
+use crate::{autostart, open, ports, windows_search};
 
 pub const CLASS: PCWSTR = w!("FlitbarWindow");
 /// Posted by a second start of Flitbar.
@@ -44,6 +44,8 @@ pub const HIDE: u32 = WM_APP + 1;
 pub const QUIT: u32 = WM_APP + 4;
 const LOADED: u32 = WM_APP + 2;
 const TRAY: u32 = WM_APP + 6;
+/// Comes with `SHOW` when someone started Flitbar again, usually by a click in the taskbar.
+pub const BY_CLICK: usize = 1;
 /// Posted when the settings on disk changed.
 pub const CHECK_SETTINGS: u32 = WM_APP + 3;
 /// Sent to free the hotkey while a new one is chosen, and to take it back.
@@ -85,6 +87,7 @@ struct App {
     /// The process that ends with the next Enter.
     armed: Option<(u16, u32)>,
     visible: bool,
+    hidden: Instant,
     motion: Moving,
     gear: bool,
     /// Sent by Explorer when the taskbar is new, after a crash for example.
@@ -156,6 +159,7 @@ pub fn run(bench: Option<Bench>) -> Result<()> {
         selected: 0,
         armed: None,
         visible: false,
+        hidden: Instant::now(),
         motion: Moving::default(),
         gear: false,
         // SAFETY: a constant string.
@@ -305,19 +309,28 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
 impl App {
     fn handle(&mut self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         match message {
+            WM_HOTKEY if wparam.0 == windows_search::SNIP as usize => {
+                self.start(|| open::shell("ms-screenclip:", false));
+            }
             WM_HOTKEY if self.visible => self.hide(),
             WM_HOTKEY if !game_running() => self.show(),
+            // The click took the focus and closed the window already. Like any taskbar button it only closes then.
+            SHOW if wparam.0 == BY_CLICK && self.hidden.elapsed() < Duration::from_millis(400) => {}
             SHOW => self.show(),
             HIDE | WM_CLOSE => self.hide(),
             QUIT => self.command(Command::Quit),
             TRAY if [NIN_SELECT, NIN_KEYSELECT].contains(&(lparam.0 as u32 & 0xFFFF)) => self.show(),
-            _ if message == self.taskbar_created => self.show_tray(),
+            _ if message == self.taskbar_created => {
+                self.show_tray();
+                windows_search::claim_keys(self.window, self.settings.hotkey);
+            }
             WM_ACTIVATE if wparam.0 & 0xFFFF == WA_INACTIVE as usize => self.hide(),
             LOADED => self.take_loaded(),
             CHECK_SETTINGS => self.reload_settings(),
             HOTKEY_PAUSE if wparam.0 == 1 => {
                 // SAFETY: our own window and id.
                 let _ = unsafe { UnregisterHotKey(Some(self.window), HOTKEY) };
+                windows_search::release_keys(self.window);
             }
             HOTKEY_PAUSE => {
                 let _ = self.register_hotkey();
@@ -444,12 +457,18 @@ impl App {
 
     fn register_hotkey(&self) -> std::result::Result<(), String> {
         let hotkey = self.settings.hotkey;
+        windows_search::release_keys(self.window);
         // SAFETY: our own window and id; removing a hotkey that is not registered just fails.
-        unsafe {
+        let result = unsafe {
             let _ = UnregisterHotKey(Some(self.window), HOTKEY);
             RegisterHotKey(Some(self.window), HOTKEY, modifiers(hotkey) | MOD_NOREPEAT, hotkey.key.into())
+        };
+        if self.bench.is_none() {
+            windows_search::claim_keys(self.window, hotkey);
         }
-        .map_err(|_| format!("Another app uses {hotkey}. Type \u{201C}settings\u{201D} to choose a different hotkey"))
+        result.map_err(|_| {
+            format!("Another app uses {hotkey}. Type \u{201C}settings\u{201D} to choose a different hotkey")
+        })
     }
 
     /// Finds the screen with the mouse and puts the window in its upper third.
@@ -521,6 +540,7 @@ impl App {
             return;
         }
         self.visible = false;
+        self.hidden = Instant::now();
         // SAFETY: calls on our own window.
         unsafe {
             let _ = KillTimer(Some(self.window), CARET);
@@ -937,6 +957,10 @@ impl App {
             Command::Settings => {
                 self.hide();
                 return self.open_panel(Page::General, None);
+            }
+            Command::Taskbar => {
+                self.hide();
+                return self.open_panel(Page::Taskbar, None);
             }
             Command::IndexAgain => {
                 let Some(files) = self.files.as_ref().filter(|_| settings.files.enabled) else {

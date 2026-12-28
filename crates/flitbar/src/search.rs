@@ -14,11 +14,12 @@ pub enum Command {
     Autostart(bool),
     IndexAgain,
     Settings,
+    Taskbar,
     Quit,
 }
 
 /// Name, other words people try, in English and German, and what it does.
-const COMMANDS: [(&str, &str, Command); 10] = [
+const COMMANDS: [(&str, &str, Command); 11] = [
     ("Look: Glass", "Aussehen Glas", Command::Look(Look::Glass)),
     ("Look: Neutral", "Aussehen Windows", Command::Look(Look::Neutral)),
     ("Look: Compact", "Aussehen Kompakt", Command::Look(Look::Compact)),
@@ -28,6 +29,7 @@ const COMMANDS: [(&str, &str, Command); 10] = [
     ("Start with Windows: off", "Autostart aus", Command::Autostart(false)),
     ("Index files again", "Dateien neu indexieren", Command::IndexAgain),
     ("Flitbar Settings", "Einstellungen Optionen Preferences", Command::Settings),
+    ("Replace Windows search", "Windows Suche ersetzen Taskleiste", Command::Taskbar),
     ("Quit Flitbar", "Beenden Exit", Command::Quit),
 ];
 

@@ -18,6 +18,7 @@ pub enum Page {
     General,
     Look,
     Files,
+    Taskbar,
     About,
 }
 
@@ -39,6 +40,9 @@ pub enum Action {
     Start(Start),
     Autostart(bool),
     Tray(bool),
+    HideSearch(bool),
+    SearchKeys(bool),
+    RestartTaskbar,
     /// Search files, reading them right away or quietly in the background.
     Index {
         quietly: bool,
@@ -165,6 +169,12 @@ pub struct Facts {
     pub page: Page,
     pub settings: Settings,
     pub autostart: bool,
+    /// Whether the Windows search has no button in the taskbar.
+    pub search_hidden: bool,
+    /// Whether Win+S opens Flitbar.
+    pub search_keys: bool,
+    /// Win+S is not where it belongs until the taskbar starts again.
+    pub restart: bool,
     /// Waiting for the keys of a new hotkey.
     pub capturing: bool,
     pub problem: Option<String>,
@@ -386,6 +396,7 @@ fn settings(facts: &Facts) -> Vec<Item> {
         (Page::General, '\u{E713}', "General"),
         (Page::Look, '\u{E790}', "Look"),
         (Page::Files, '\u{E8B7}', "Files"),
+        (Page::Taskbar, '\u{E90E}', "Taskbar"),
         (Page::About, '\u{E946}', "About"),
     ] {
         let part = Part::Tab { icon, text: text.into(), selected: page == facts.page };
@@ -401,6 +412,7 @@ fn settings(facts: &Facts) -> Vec<Item> {
             page.text("Light or dark follows the Windows setting.", 1, false);
         }
         Page::Files => files(&mut page, facts),
+        Page::Taskbar => taskbar(&mut page, facts),
         Page::About => {
             page.title("Flitbar", false);
             page.text(&format!("Version {}", env!("CARGO_PKG_VERSION")), 1, false);
@@ -436,6 +448,33 @@ fn settings(facts: &Facts) -> Vec<Item> {
         }
     }
     page.items
+}
+
+fn taskbar(page: &mut Builder, facts: &Facts) {
+    page.title("Taskbar", false);
+    page.heading("Windows search");
+    let detail = "Makes room for Flitbar. Off brings it back";
+    page.switch("Hide its button", detail, facts.search_hidden, Action::HideSearch(!facts.search_hidden));
+    let detail = "Win+Shift+S for screenshots then needs a running Flitbar too";
+    page.switch("Win+S opens Flitbar", detail, facts.search_keys, Action::SearchKeys(!facts.search_keys));
+    if facts.restart {
+        let part = Part::Line {
+            text: "Win+S changes when the taskbar restarts".into(),
+            detail: "It is gone for a moment and folder windows may close. Or sign out later".into(),
+            button: "Restart".into(),
+        };
+        page.add(56.0, 8.0, part, Some(Action::RestartTaskbar));
+    }
+    if let Some(problem) = &facts.problem {
+        page.add(20.0, 8.0, Part::Problem(problem.clone()), None);
+    }
+    page.heading("Flitbar in the taskbar");
+    page.text(
+        "Right click the Flitbar icon in the taskbar now and choose \u{201C}Pin to taskbar\u{201D}.\nWindows leaves \
+         that to you. From then on one click opens the search.",
+        2,
+        false,
+    );
 }
 
 fn files(page: &mut Builder, facts: &Facts) {
@@ -486,6 +525,9 @@ mod tests {
             page,
             settings,
             autostart: false,
+            search_hidden: true,
+            search_keys: true,
+            restart: true,
             capturing: false,
             problem: Some("Another app uses these keys".into()),
             drives: vec![
@@ -496,7 +538,7 @@ mod tests {
         }
     }
 
-    const PAGES: [Page; 8] = [
+    const PAGES: [Page; 9] = [
         Page::Hello,
         Page::ChooseLook,
         Page::ChooseFiles,
@@ -504,6 +546,7 @@ mod tests {
         Page::General,
         Page::Look,
         Page::Files,
+        Page::Taskbar,
         Page::About,
     ];
 
