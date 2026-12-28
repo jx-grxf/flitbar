@@ -15,13 +15,14 @@ pub enum Command {
     Start(Start),
     Autostart(bool),
     IndexAgain,
+    Shelf,
     Settings,
     Taskbar,
     Quit,
 }
 
 /// Name, other words people try, in English and German, and what it does.
-const COMMANDS: [(&str, &str, Command); 11] = [
+const COMMANDS: [(&str, &str, Command); 12] = [
     ("Look: Glass", "Aussehen Glas", Command::Look(Look::Glass)),
     ("Look: Neutral", "Aussehen Windows", Command::Look(Look::Neutral)),
     ("Look: Compact", "Aussehen Kompakt", Command::Look(Look::Compact)),
@@ -29,6 +30,7 @@ const COMMANDS: [(&str, &str, Command); 11] = [
     ("Open with most used below the bar", "", Command::Start(Start::Recent)),
     ("Start with Windows: on", "Autostart an", Command::Autostart(true)),
     ("Start with Windows: off", "Autostart aus", Command::Autostart(false)),
+    ("Open the shelf", "Ablage öffnen", Command::Shelf),
     ("Index files again", "Dateien neu indexieren", Command::IndexAgain),
     ("Flitbar Settings", "Einstellungen Optionen Preferences", Command::Settings),
     ("Replace Windows search", "Windows Suche ersetzen Taskleiste", Command::Taskbar),
@@ -272,10 +274,15 @@ fn tool_row(tool: Tool) -> Row {
         Tool::Jpeg | Tool::Png => '\u{E8B9}',
         Tool::Pdf => '\u{EA90}',
         Tool::Extract => '\u{E838}',
+        Tool::Shelf => '\u{E7B8}',
         Tool::Zip => '\u{F012}',
         Tool::CopyPath => '\u{E8C8}',
     });
-    let hint = if tool == Tool::CopyPath { "Copy" } else { "Create" };
+    let hint = match tool {
+        Tool::CopyPath => "Copy",
+        Tool::Shelf => "Keep",
+        _ => "Create",
+    };
     Row::new(tool.name().into(), tool.detail(), hint, icon, Action::Tool(tool))
 }
 

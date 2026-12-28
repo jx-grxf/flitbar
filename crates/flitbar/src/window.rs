@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use flitbar_core::field::{Move, TextField};
 use flitbar_core::motion::Motion;
 use flitbar_core::settings::{Hotkey, Settings};
-use flitbar_core::tools::Tool;
+use flitbar_core::tools::{Tool, describe};
 use flitbar_index::{FileQuery, Speed};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -35,7 +35,7 @@ use crate::search::{Action, Command, Row, Search};
 use crate::store::Store;
 use crate::theme::{Metrics, Theme};
 use crate::tray::{self, Choice};
-use crate::{autostart, open, ports, selection, tools, windows_search};
+use crate::{autostart, card, open, ports, selection, tools, windows_search};
 
 pub const CLASS: PCWSTR = w!("FlitbarWindow");
 /// Posted by a second start of Flitbar.
@@ -202,6 +202,7 @@ pub fn run(bench: Option<Bench>) -> Result<()> {
     // Before the thread ends. The destructors of thread locals run when Windows already takes the process
     // apart, and Direct3D crashes there.
     panel::discard();
+    card::discard();
     drop(APP.take());
     Ok(())
 }
@@ -235,7 +236,7 @@ fn message_loop() {
 /// Draws the next step of everything that moves. `false` when all is at rest.
 fn move_on() -> bool {
     let search = APP.with(|app| app.try_borrow_mut().is_ok_and(|mut app| app.as_mut().is_some_and(App::move_on)));
-    panel::move_on() | search
+    panel::move_on() | card::move_on() | search
 }
 
 /// Whether Windows shows animations. People switch them off because movement makes them sick.
@@ -404,17 +405,7 @@ impl App {
     }
 
     fn style_window(&self) {
-        let set = |attribute: DWMWINDOWATTRIBUTE, value: i32| {
-            // SAFETY: every attribute used here is a 4 byte value. Older builds refuse unknown ones.
-            let _ = unsafe { DwmSetWindowAttribute(self.window, attribute, (&raw const value).cast(), 4) };
-        };
-        set(DWMWA_USE_IMMERSIVE_DARK_MODE, self.theme.dark.into());
-        set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
-        set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW.0);
-        set(DWMWA_TRANSITIONS_FORCEDISABLED, 1);
-        let margins = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
-        // SAFETY: `margins` is valid for the call.
-        let _ = unsafe { DwmExtendFrameIntoClientArea(self.window, &margins) };
+        style(self.window, self.theme.dark);
     }
 
     fn show_tray(&self) {
@@ -477,22 +468,12 @@ impl App {
 
     /// Finds the screen with the mouse and puts the window in its upper third.
     fn place(&mut self) {
-        let mut mouse = POINT::default();
-        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let (mut dpi, mut dpi_y) = (96, 96);
-        // SAFETY: all out pointers are valid. On failure the values above stay.
-        unsafe {
-            let _ = GetCursorPos(&mut mouse);
-            let monitor = MonitorFromPoint(mouse, MONITOR_DEFAULTTONEAREST);
-            let _ = GetMonitorInfoW(monitor, &mut info);
-            let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
-        }
-        let scale = dpi as f32 / 96.0;
+        let (work, scale, mouse) = screen();
         if scale != self.scale {
             self.scale = scale;
             self.renderer = None;
         }
-        let RECT { left, top, right, bottom } = info.rcWork;
+        let RECT { left, top, right, bottom } = work;
         let width = (self.metrics.width * scale) as i32;
         self.origin = POINT { x: (left + right - width) / 2, y: top + (bottom - top) / 5 };
         self.mouse = mouse;
@@ -509,7 +490,7 @@ impl App {
         self.place();
         self.caret = true;
         self.gear = false;
-        self.motion.wanted = self.bench.is_none() && animations();
+        self.motion.wanted = self.bench.is_none() && animations() && !card::is_dragging();
         self.allow_fading();
         if !self.visible {
             self.motion.open.jump(if self.motion.wanted { 0.0 } else { 1.0 });
@@ -779,7 +760,7 @@ impl App {
             }
             let Some(renderer) = &mut self.renderer else { return };
             let (cursor, selection) = self.field.utf16();
-            let selected = flitbar_core::tools::describe(&self.search.selection);
+            let selected = describe(&self.search.selection);
             let placeholder = selected.map(|name| format!("What to do with {name}?"));
             let row = self.rows.get(self.selected);
             let view = View {
@@ -947,7 +928,16 @@ impl App {
             }
             Action::Tool(tool) => {
                 let items = self.search.selection.clone();
-                self.start(move || tools::run(tool, &items));
+                let look = self.settings.look;
+                let shown = if tool == Tool::Shelf {
+                    card::put(look, items)
+                } else {
+                    let title = format!("{}: {}", tool.name(), describe(&items).unwrap_or_default());
+                    card::work(look, title, items.len(), move |step| tools::run(tool, &items, step))
+                };
+                if let Err(error) = shown {
+                    return self.note(&error.message());
+                }
             }
             Action::App(target) => {
                 self.start(move || open::shell(&format!(r"shell:AppsFolder\{target}"), elevated));
@@ -1008,6 +998,12 @@ impl App {
                 self.hide();
                 return self.open_panel(Page::Taskbar, None);
             }
+            Command::Shelf => {
+                if let Err(error) = card::open(settings.look) {
+                    return self.note(&error.message());
+                }
+                return self.hide();
+            }
             Command::IndexAgain => {
                 let Some(files) = self.files.as_ref().filter(|_| settings.files.enabled) else {
                     self.hide();
@@ -1048,6 +1044,36 @@ impl App {
         self.field.clear();
         self.apply(settings);
     }
+}
+
+/// The screen with the mouse: its area without the taskbar, its scale, and where the mouse is.
+pub fn screen() -> (RECT, f32, POINT) {
+    let mut mouse = POINT::default();
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let (mut dpi, mut dpi_y) = (96, 96);
+    // SAFETY: all out pointers are valid. On failure the values above stay.
+    unsafe {
+        let _ = GetCursorPos(&mut mouse);
+        let monitor = MonitorFromPoint(mouse, MONITOR_DEFAULTTONEAREST);
+        let _ = GetMonitorInfoW(monitor, &mut info);
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
+    }
+    (info.rcWork, dpi as f32 / 96.0, mouse)
+}
+
+/// Round corners, a shadow, and the colours of Windows around a window without a frame.
+pub fn style(window: HWND, dark: bool) {
+    let set = |attribute: DWMWINDOWATTRIBUTE, value: i32| {
+        // SAFETY: every attribute used here is a 4 byte value. Older builds refuse unknown ones.
+        let _ = unsafe { DwmSetWindowAttribute(window, attribute, (&raw const value).cast(), 4) };
+    };
+    set(DWMWA_USE_IMMERSIVE_DARK_MODE, dark.into());
+    set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
+    set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW.0);
+    set(DWMWA_TRANSITIONS_FORCEDISABLED, 1);
+    let margins = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+    // SAFETY: `margins` is valid for the call.
+    let _ = unsafe { DwmExtendFrameIntoClientArea(window, &margins) };
 }
 
 pub fn modifiers(hotkey: Hotkey) -> HOT_KEY_MODIFIERS {
