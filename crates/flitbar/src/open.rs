@@ -116,12 +116,54 @@ pub fn windows_version() -> String {
 }
 
 /// Closes the clipboard again on every way out.
-struct Clipboard;
+pub struct Clipboard;
 
 impl Clipboard {
-    fn open(window: Option<HWND>) -> Result<Self> {
+    pub fn open(window: Option<HWND>) -> Result<Self> {
         // SAFETY: `window` is ours or none, closing happens on drop.
         unsafe { OpenClipboard(window) }.map(|()| Self)
+    }
+
+    /// The bytes of a format, if there are not more than `most`.
+    pub fn read(&self, format: u32, most: usize) -> Option<Vec<u8>> {
+        // SAFETY: the block stays valid while the clipboard is open, and its size bounds the slice.
+        unsafe {
+            let block = HGLOBAL(GetClipboardData(format).ok()?.0);
+            let size = GlobalSize(block);
+            let source = GlobalLock(block).cast::<u8>();
+            if source.is_null() {
+                return None;
+            }
+            let bytes = (size <= most).then(|| std::slice::from_raw_parts(source, size).to_vec());
+            let _ = GlobalUnlock(block);
+            bytes
+        }
+    }
+
+    pub fn text(&self, most: usize) -> Option<String> {
+        let bytes = self.read(CF_UNICODETEXT.0.into(), most)?;
+        let units = bytes.as_chunks::<2>().0.iter().map(|unit| u16::from_le_bytes(*unit));
+        Some(String::from_utf16_lossy(&units.take_while(|&unit| unit != 0).collect::<Vec<_>>()))
+    }
+
+    /// Only after `EmptyClipboard`.
+    fn write(&self, format: u32, bytes: &[u8]) -> Result<()> {
+        // SAFETY: the block is large enough for `bytes`. After `SetClipboardData` succeeds it belongs to
+        // Windows, otherwise it is freed here.
+        unsafe {
+            let block = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
+            let target = GlobalLock(block).cast::<u8>();
+            if !target.is_null() {
+                target.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+                let _ = GlobalUnlock(block);
+                if SetClipboardData(format, Some(HANDLE(block.0))).is_ok() {
+                    return Ok(());
+                }
+            }
+            let error = windows::core::Error::from_thread();
+            let _ = GlobalFree(Some(block));
+            Err(error)
+        }
     }
 }
 
@@ -133,59 +175,30 @@ impl Drop for Clipboard {
 }
 
 pub fn copy(window: HWND, text: &str) -> Result<()> {
-    let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    let _clipboard = Clipboard::open(Some(window))?;
-    // SAFETY: the block is large enough for `text`. After `SetClipboardData` succeeds it belongs to Windows,
-    // otherwise it is freed here.
-    unsafe {
-        EmptyClipboard()?;
-        let block = GlobalAlloc(GMEM_MOVEABLE, size_of_val(text.as_slice()))?;
-        let target = GlobalLock(block).cast::<u16>();
-        if !target.is_null() {
-            target.copy_from_nonoverlapping(text.as_ptr(), text.len());
-            let _ = GlobalUnlock(block);
-            if SetClipboardData(CF_UNICODETEXT.0.into(), Some(HANDLE(block.0))).is_ok() {
-                return Ok(());
-            }
-        }
-        let error = windows::core::Error::from_thread();
-        let _ = GlobalFree(Some(block));
-        Err(error)
-    }
+    fill_clipboard(window, &[(CF_UNICODETEXT.0.into(), text_bytes(text))])
 }
 
-/// A number some programs put next to what they copy.
-pub fn clipboard_number(format: PCWSTR) -> Option<u32> {
-    let _clipboard = Clipboard::open(None).ok()?;
-    // SAFETY: the block stays valid while the clipboard is open, and is only read if it is large enough.
-    unsafe {
-        let block = HGLOBAL(GetClipboardData(RegisterClipboardFormatW(format)).ok()?.0);
-        let source = GlobalLock(block).cast::<u32>();
-        if source.is_null() {
-            return None;
-        }
-        let number = (GlobalSize(block) >= 4).then(|| source.read_unaligned());
-        let _ = GlobalUnlock(block);
-        number
-    }
+/// Text as the clipboard wants it.
+pub fn text_bytes(text: &str) -> Vec<u8> {
+    text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
 }
 
-/// The text of the clipboard. Reading needs no window.
-pub fn paste(window: Option<HWND>) -> Option<String> {
-    let _clipboard = Clipboard::open(window).ok()?;
-    // SAFETY: the block stays valid while the clipboard is open, and its size bounds the slice.
-    unsafe {
-        let block = HGLOBAL(GetClipboardData(CF_UNICODETEXT.0.into()).ok()?.0);
-        let source = GlobalLock(block).cast::<u16>();
-        if source.is_null() {
-            return None;
-        }
-        let text = std::slice::from_raw_parts(source, GlobalSize(block) / 2);
-        let end = text.iter().position(|&unit| unit == 0).unwrap_or(text.len());
-        let text = String::from_utf16_lossy(&text[..end]);
-        let _ = GlobalUnlock(block);
-        Some(text)
-    }
+/// Puts the same thing on the clipboard in several formats, the best first.
+pub fn fill_clipboard(window: HWND, formats: &[(u32, Vec<u8>)]) -> Result<()> {
+    let clipboard = Clipboard::open(Some(window))?;
+    // SAFETY: the clipboard is open and belongs to our window.
+    unsafe { EmptyClipboard()? };
+    formats.iter().try_for_each(|(format, bytes)| clipboard.write(*format, bytes))
+}
+
+/// The number of a format with a name.
+pub fn format(name: PCWSTR) -> u32 {
+    // SAFETY: a constant string.
+    unsafe { RegisterClipboardFormatW(name) }
+}
+
+pub fn paste(window: HWND) -> Option<String> {
+    Clipboard::open(Some(window)).ok()?.text(usize::MAX)
 }
 
 #[cfg(test)]

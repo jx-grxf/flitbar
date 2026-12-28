@@ -33,6 +33,19 @@ const SEARCH: &str = "Search apps, projects and files";
 pub fn demo(feature: Feature) -> Demo {
     let scene = |icon, name, detail, query, lines| Demo { icon, name, detail, placeholder: SEARCH, query, lines };
     match feature {
+        Feature::Filters => scene(
+            '\u{E71C}',
+            "Kinds below the bar",
+            "Tab or a click searches only apps, files, settings and more",
+            "",
+            const {
+                &[
+                    line('\u{E71D}', "Apps", "Only programs"),
+                    line('\u{E8A5}', "Files", "Only files and folders"),
+                    line('\u{E713}', "Settings", "Windows settings"),
+                ]
+            },
+        ),
         Feature::Tools => Demo {
             placeholder: "What to do with holiday.heic?",
             ..scene(
@@ -84,13 +97,13 @@ pub fn demo(feature: Feature) -> Demo {
         Feature::Clipboard => scene(
             '\u{E77F}',
             "Clipboard history",
-            "Type clip. Kept until Flitbar ends, never on the disk",
+            "Text, files, pictures. Until Flitbar ends, never on the disk",
             "clip",
             const {
                 &[
                     line('\u{E77F}', "See you at eight!", "Paste"),
-                    line('\u{E77F}', "https://github.com/jx-grxf/flitbar", ""),
-                    line('\u{E77F}', "Milk, bread, coffee", "3 lines"),
+                    line('\u{E774}', "https://github.com/jx-grxf/flitbar", "Link"),
+                    line('\u{E8B9}', "holiday.jpg", "~\\Pictures"),
                 ]
             },
         ),
@@ -139,7 +152,7 @@ pub fn demo(feature: Feature) -> Demo {
         Feature::Convert => scene(
             '\u{E790}',
             "Colours and conversions",
-            "#ff8a45, uuid, b64, url, json, hex, ts and sha256",
+            "10 km in miles, #ff8a45, uuid, b64, url, json, sha256",
             "#ff8a45",
             const {
                 &[

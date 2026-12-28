@@ -12,4 +12,5 @@ pub mod motion;
 pub mod projects;
 pub mod settings;
 pub mod tools;
+pub mod units;
 pub mod updates;

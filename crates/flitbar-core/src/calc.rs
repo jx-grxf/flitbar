@@ -15,7 +15,7 @@ pub fn evaluate(input: &str) -> Option<String> {
     (parser.at == parser.chars.len() && value.is_finite()).then(|| format(value))
 }
 
-fn format(value: f64) -> String {
+pub(crate) fn format(value: f64) -> String {
     if value != 0.0 && !(1e-6..1e15).contains(&value.abs()) {
         return format!("{value:e}");
     }

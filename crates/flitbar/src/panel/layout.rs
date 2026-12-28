@@ -3,7 +3,7 @@
 use flitbar_core::features::{ALL, Feature};
 use flitbar_core::language::{self, Language, fill, tr};
 use flitbar_core::settings::{Look, Settings, Start};
-use flitbar_core::updates::{Channel, Status, Version};
+use flitbar_core::updates::{Channel, Status, Version, highlights};
 
 use super::demo::demo;
 use crate::files::State;
@@ -25,6 +25,8 @@ pub enum Page {
     Files,
     Taskbar,
     About,
+    /// What a newer Flitbar brings, without the other pages next to it.
+    Update,
 }
 
 const STEPS: [Page; 4] = [Page::Hello, Page::ChooseLook, Page::ChooseFiles, Page::Ready];
@@ -33,6 +35,11 @@ impl Page {
     /// The position in the welcome, `None` for the settings.
     pub fn step(self) -> Option<usize> {
         STEPS.iter().position(|&page| page == self)
+    }
+
+    /// Whether it fills the window, without the names of the other pages.
+    pub fn is_alone(self) -> bool {
+        self == Page::Update || self.step().is_some()
     }
 }
 
@@ -64,7 +71,10 @@ pub enum Action {
     ReportBug,
     WhatsNew,
     LookForUpdate,
+    /// Opens the page about the newer version.
     Update,
+    Install,
+    Later,
     Channel(Channel),
     Daily(bool),
     /// Plays a feature in the showcase.
@@ -108,6 +118,19 @@ impl Area {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Part {
     Logo,
+    /// The logo with a glow, which breathes while something happens.
+    Hero {
+        busy: bool,
+    },
+    /// One thing that is new.
+    Note {
+        text: String,
+        detail: String,
+    },
+    /// How many percent of the new version are here.
+    Progress {
+        percent: usize,
+    },
     Title {
         text: String,
         centered: bool,
@@ -348,6 +371,9 @@ fn status(facts: &Facts) -> Part {
 }
 
 pub fn items(facts: &Facts) -> Vec<Item> {
+    if facts.page == Page::Update {
+        return update(facts);
+    }
     match facts.page.step() {
         Some(step) => welcome(facts, step),
         None => settings(facts),
@@ -491,6 +517,62 @@ fn settings(facts: &Facts) -> Vec<Item> {
     page.items
 }
 
+/// The new version: what it brings, then how far it is.
+fn update(facts: &Facts) -> Vec<Item> {
+    const MARGIN: f32 = 100.0;
+    let mut page = Builder { items: Vec::new(), left: MARGIN, width: WIDTH - 2.0 * MARGIN, top: 34.0, scrolls: false };
+    let busy = matches!(facts.update, Status::Loading(..) | Status::Checking);
+    page.add(104.0, 14.0, Part::Hero { busy }, None);
+    let own = || fill("You have {}", &[&facts.version]);
+    let (title, detail, notes) = match &facts.update {
+        Status::Ready(release) => {
+            let size = fill("{} MB", &[&(release.size >> 20).max(1)]);
+            (
+                fill("Flitbar {} is here", &[&release.version]),
+                format!("{}  \u{00B7}  {size}", own()),
+                &release.notes[..],
+            )
+        }
+        Status::Loading(release, percent) => {
+            let detail =
+                if *percent < 100 { tr("Getting the new version") } else { tr("Flitbar restarts in a moment") };
+            (fill("Flitbar {}", &[&release.version]), detail.to_owned(), &release.notes[..])
+        }
+        Status::Failed(message) => (tr("That did not work").to_owned(), message.clone(), ""),
+        Status::Checking => (tr("Looking for updates").to_owned(), own(), ""),
+        _ => (tr("You have the newest version").to_owned(), format!("Flitbar {}", facts.version), ""),
+    };
+    page.title(&title, true);
+    page.text(&detail, 1, true);
+    page.top += 6.0;
+    page.scrolls = true;
+    for (text, detail) in highlights(notes, language::current()) {
+        page.add(52.0, 6.0, Part::Note { text, detail }, None);
+    }
+    let foot = HEIGHT - 64.0;
+    let button = |page: &mut Builder, left, width, text: &str, main, action| {
+        let area = Area { left, top: foot, width, height: 40.0 };
+        page.at(area, Part::Button { text: text.into(), main }, action);
+    };
+    let middle = WIDTH / 2.0;
+    match &facts.update {
+        Status::Loading(_, percent) => {
+            let area = Area { left: MARGIN, top: foot, width: WIDTH - 2.0 * MARGIN, height: 40.0 };
+            page.items.push(Item { area, part: Part::Progress { percent: *percent }, action: None, scrolls: false });
+        }
+        Status::Ready(_) => {
+            button(&mut page, middle - 206.0, 150.0, tr("Later"), false, Action::Later);
+            button(&mut page, middle - 44.0, 250.0, tr("Update now"), true, Action::Install);
+        }
+        Status::Failed(_) => {
+            button(&mut page, middle - 206.0, 150.0, tr("Close"), false, Action::Later);
+            button(&mut page, middle - 44.0, 250.0, tr("Try again"), true, Action::LookForUpdate);
+        }
+        _ => button(&mut page, middle - 100.0, 200.0, tr("Close"), true, Action::Later),
+    }
+    page.items
+}
+
 fn taskbar(page: &mut Builder, facts: &Facts) {
     page.title(tr("Taskbar"), false);
     page.heading(tr("Windows search"));
@@ -570,9 +652,9 @@ fn about(page: &mut Builder, facts: &Facts) {
         }
         Status::Ready(release) => {
             let detail = fill("{} MB. Flitbar restarts by itself", &[&(release.size >> 20).max(1)]);
-            (line(fill("Flitbar {} is here", &[&release.version]), &detail, tr("Update now")), Some(Action::Update))
+            (line(fill("Flitbar {} is here", &[&release.version]), &detail, tr("Show")), Some(Action::Update))
         }
-        Status::Loading => (busy(tr("Getting the new version")), None),
+        Status::Loading(..) => (busy(tr("Getting the new version")), Some(Action::Update)),
         Status::Failed(message) => {
             (line(tr("That did not work").into(), message, tr("Try again")), Some(Action::LookForUpdate))
         }
@@ -639,6 +721,8 @@ fn files(page: &mut Builder, facts: &Facts) {
 
 #[cfg(test)]
 mod tests {
+    use flitbar_core::updates::Release;
+
     use super::*;
 
     fn facts(page: Page) -> Facts {
@@ -672,7 +756,8 @@ mod tests {
         }
     }
 
-    const PAGES: [Page; 10] = [
+    const PAGES: [Page; 11] = [
+        Page::Update,
         Page::Features,
         Page::Hello,
         Page::ChooseLook,
@@ -704,6 +789,28 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_update_page_fits_in_every_state() {
+        let notes = "- **One**: a\n".repeat(12);
+        let (installer, sha256) = (String::new(), String::new());
+        let release = Release { version: "0.3.0".parse().unwrap(), installer, size: 3 << 20, sha256, notes };
+        let states = [
+            Status::Unknown,
+            Status::Checking,
+            Status::Newest,
+            Status::Ready(release.clone()),
+            Status::Loading(release, 40),
+            Status::Failed("offline".into()),
+        ];
+        for update in states {
+            let items = items(&Facts { update, ..facts(Page::Update) });
+            assert!(items.iter().filter(|item| !item.scrolls).all(|item| item.area.top + item.area.height <= HEIGHT));
+            let buttons = items.iter().filter(|item| matches!(item.part, Part::Button { main: true, .. })).count();
+            let loads = items.iter().any(|item| matches!(item.part, Part::Progress { .. }));
+            assert_eq!(buttons, usize::from(!loads));
         }
     }
 

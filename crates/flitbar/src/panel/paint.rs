@@ -56,6 +56,8 @@ pub struct Scene<'a> {
     pub switches: &'a HashMap<String, Motion>,
     /// Seconds something has been busy.
     pub busy: f32,
+    /// The bar of the download, from 0 to 1.
+    pub progress: f32,
     /// Where scrolling content begins.
     pub top: f32,
     /// Seconds into the scene of the showcase.
@@ -170,6 +172,48 @@ impl Painter {
                     let mode = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
                     // SAFETY: between `begin` and `end`.
                     unsafe { self.canvas.context.DrawBitmap(logo, Some(&target), opacity, mode, None, None) };
+                }
+            }
+            Part::Hero { busy } => {
+                let (x, y) = (area.left + area.width / 2.0, area.top + area.height / 2.0);
+                let breath = if *busy { 0.5 - 0.5 * (scene.busy * 2.6).cos() } else { 0.35 };
+                // Many faint shapes on top of each other look like light.
+                for ring in 0..14 {
+                    let size = (area.height * 0.42 + ring as f32 * 6.5) * (0.92 + 0.14 * breath) * scene.page;
+                    let light = faint(rgba(0xFF8A45, 1.0), 0.020 + 0.012 * breath);
+                    self.canvas.fill(x - size, y - size, x + size, y + size, size, light);
+                }
+                if let Some(logo) = &self.logo {
+                    let size = area.height * (0.7 + 0.3 * scene.page) * (1.0 + 0.03 * breath);
+                    let target = rect(&Area { left: x - size / 2.0, top: y - size / 2.0, width: size, height: size });
+                    let mode = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
+                    // SAFETY: between `begin` and `end`.
+                    unsafe { self.canvas.context.DrawBitmap(logo, Some(&target), opacity, mode, None, None) };
+                }
+            }
+            Part::Note { text, detail } => {
+                self.surface(area, faint(theme.text, 0.055));
+                let glyph = Area { left: area.left + 12.0, width: 30.0, ..*area };
+                self.write("\u{E735}", &self.glyph, glyph, theme.accent)?;
+                if detail.is_empty() {
+                    let line = Area { left: area.left + 54.0, width: area.width - 54.0 - PAD, ..*area };
+                    self.write(text, &self.label, line, theme.text)?;
+                } else {
+                    self.two_lines(theme, area, area.left + 54.0, PAD, text, detail)?;
+                }
+            }
+            Part::Progress { percent } => {
+                let (left, right) = (area.left, area.left + area.width);
+                let (top, bottom) = (area.top + 26.0, area.top + 34.0);
+                self.write(&format!("{percent} %"), &self.text_centered, Area { height: 20.0, ..*area }, theme.text)?;
+                self.canvas.fill(left, top, right, bottom, 4.0, faint(theme.text, 0.12));
+                let end = left + area.width * scene.progress;
+                if end > left + 8.0 {
+                    self.canvas.fill(left, top, end, bottom, 4.0, theme.accent);
+                    // A light runs along what is there already.
+                    let at = left - 70.0 + (end - left + 70.0) * (scene.busy / 1.3).fract();
+                    let light = (at.max(left), (at + 70.0).min(end));
+                    self.canvas.fill(light.0, top, light.1.max(light.0), bottom, 4.0, faint(theme.text, 0.30));
                 }
             }
             Part::Title { text, centered } => {
