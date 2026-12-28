@@ -28,4 +28,6 @@ jobs:
       - name: Release build starts
         run: |
           cargo build --release --locked
-          ./target/release/flitbar.exe --version
+          # Flitbar has no console, so only a pipe makes PowerShell wait for it.
+          $version = ./target/release/flitbar.exe --version | Out-String
+          if ($version -notmatch '^flitbar \d') { throw "unexpected output: $version" }

@@ -1,24 +1,80 @@
+// No console window when Flitbar starts from the Start menu.
+#![windows_subsystem = "windows"]
+
+mod bench;
+mod catalog;
+mod open;
+mod ports;
+mod render;
+mod search;
+mod store;
+mod theme;
+mod window;
+
 use std::process::ExitCode;
 
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, LPARAM, WPARAM};
+use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::WindowsAndMessaging::{
+    ASFW_ANY, AllowSetForegroundWindow, FindWindowW, MB_ICONERROR, MessageBoxW, PostMessageW,
+};
+use windows::core::{HSTRING, w};
+
 const HELP: &str = "\
-A fast, native launcher and file search for Windows 11
+A fast, native launcher for Windows 11
 
 Usage: flitbar [OPTIONS]
 
-Options:
-  -h, --help     Print help
-  -V, --version  Print version
+Without options Flitbar starts in the background, or opens if it already runs.
 
-Flitbar is in early development. There is no search window yet.";
+Options:
+      --bench    Measure speed and memory. Opens the window 30 times, takes about 20 seconds
+  -h, --help     Print help
+  -V, --version  Print version";
 
 fn main() -> ExitCode {
-    match std::env::args().nth(1).as_deref() {
-        None | Some("-h" | "--help") => println!("{HELP}"),
-        Some("-V" | "--version") => println!("flitbar {}", env!("CARGO_PKG_VERSION")),
+    let option = std::env::args().nth(1);
+    if option.is_some() {
+        // SAFETY: attaches to the terminal Flitbar was started from. Fails harmlessly without one.
+        let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+    // SAFETY: called before the first window exists.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let result = match option.as_deref() {
+        None => launch(),
+        Some("--bench") => bench::bench(),
+        Some("-h" | "--help") => {
+            println!("{HELP}");
+            Ok(())
+        }
+        Some("-V" | "--version") => {
+            println!("flitbar {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         Some(unknown) => {
             eprintln!("unknown option '{unknown}', try --help");
             return ExitCode::from(2);
         }
+    };
+    let Err(error) = result else { return ExitCode::SUCCESS };
+    let text = HSTRING::from(format!("Flitbar could not start.\n\n{}", error.message()));
+    // SAFETY: both strings live through the call.
+    unsafe { MessageBoxW(None, &text, w!("Flitbar"), MB_ICONERROR) };
+    ExitCode::FAILURE
+}
+
+/// One Flitbar per session: a second start opens the window of the first.
+fn launch() -> windows::core::Result<()> {
+    // SAFETY: the mutex is held until the process ends, `FindWindowW` only returns a handle to post to.
+    unsafe {
+        let _instance = CreateMutexW(None, false, w!("Local\\Flitbar.Instance"))?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            let window = FindWindowW(window::CLASS, None)?;
+            return PostMessageW(Some(window), window::SHOW, WPARAM(0), LPARAM(0));
+        }
+        window::run(None)
     }
-    ExitCode::SUCCESS
 }

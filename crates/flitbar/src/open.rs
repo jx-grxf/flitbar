@@ -1,0 +1,137 @@
+//! Starting things and the clipboard.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use windows::Win32::Foundation::{ERROR_CANCELLED, GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
+use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::core::{HSTRING, PCWSTR, Result, w};
+
+/// Lets the shell open a file, an app or an address. Blocks, so call it off the UI thread.
+pub fn shell(target: &str, elevated: bool) -> std::result::Result<(), String> {
+    let target = HSTRING::from(target);
+    let verb = if elevated { w!("runas") } else { PCWSTR::null() };
+    // SAFETY: the strings live through the call and COM is balanced on this thread.
+    unsafe {
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let code = ShellExecuteW(None, verb, &target, None, None, SW_SHOWNORMAL).0 as usize;
+        let error = windows::core::Error::from_thread();
+        if com {
+            CoUninitialize();
+        }
+        // Up to 32 means failure. Cancelled is the user saying no to the administrator prompt.
+        if code > 32 || error.code() == ERROR_CANCELLED.to_hresult() { Ok(()) } else { Err(error.message()) }
+    }
+}
+
+pub fn repository(path: &str, editor: Option<&str>) -> std::result::Result<(), String> {
+    match editor.map(PathBuf::from).or_else(find_editor) {
+        Some(editor) => Command::new(editor).arg(path).spawn().map(drop).map_err(|error| error.to_string()),
+        None => shell(path, false),
+    }
+}
+
+/// Windows Terminal, or PowerShell where it is not installed.
+pub fn terminal(path: &str) -> std::result::Result<(), String> {
+    Command::new("wt.exe")
+        .args(["-d", path])
+        .spawn()
+        .or_else(|_| Command::new("powershell.exe").current_dir(path).spawn())
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
+fn find_editor() -> Option<PathBuf> {
+    let programs = Path::new(&std::env::var_os("LOCALAPPDATA")?).join("Programs");
+    let shared = PathBuf::from(std::env::var_os("ProgramFiles")?);
+    [
+        programs.join(r"Microsoft VS Code\Code.exe"),
+        shared.join(r"Microsoft VS Code\Code.exe"),
+        programs.join(r"Microsoft VS Code Insiders\Code - Insiders.exe"),
+        shared.join(r"Microsoft VS Code Insiders\Code - Insiders.exe"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+}
+
+pub fn web_search(text: &str) -> String {
+    let mut address = String::from("https://www.google.com/search?q=");
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => address.push(byte as char),
+            _ => address.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    address
+}
+
+/// Closes the clipboard again on every way out.
+struct Clipboard;
+
+impl Clipboard {
+    fn open(window: HWND) -> Result<Self> {
+        // SAFETY: `window` is ours, closing happens on drop.
+        unsafe { OpenClipboard(Some(window)) }.map(|()| Self)
+    }
+}
+
+impl Drop for Clipboard {
+    fn drop(&mut self) {
+        // SAFETY: only constructed after a successful `OpenClipboard`.
+        let _ = unsafe { CloseClipboard() };
+    }
+}
+
+pub fn copy(window: HWND, text: &str) -> Result<()> {
+    let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let _clipboard = Clipboard::open(window)?;
+    // SAFETY: the block is large enough for `text`. After `SetClipboardData` succeeds it belongs to Windows,
+    // otherwise it is freed here.
+    unsafe {
+        EmptyClipboard()?;
+        let block = GlobalAlloc(GMEM_MOVEABLE, size_of_val(text.as_slice()))?;
+        let target = GlobalLock(block).cast::<u16>();
+        if !target.is_null() {
+            target.copy_from_nonoverlapping(text.as_ptr(), text.len());
+            let _ = GlobalUnlock(block);
+            if SetClipboardData(CF_UNICODETEXT.0.into(), Some(HANDLE(block.0))).is_ok() {
+                return Ok(());
+            }
+        }
+        let error = windows::core::Error::from_thread();
+        let _ = GlobalFree(Some(block));
+        Err(error)
+    }
+}
+
+pub fn paste(window: HWND) -> Option<String> {
+    let _clipboard = Clipboard::open(window).ok()?;
+    // SAFETY: the block stays valid while the clipboard is open, and its size bounds the slice.
+    unsafe {
+        let block = HGLOBAL(GetClipboardData(CF_UNICODETEXT.0.into()).ok()?.0);
+        let source = GlobalLock(block).cast::<u16>();
+        if source.is_null() {
+            return None;
+        }
+        let text = std::slice::from_raw_parts(source, GlobalSize(block) / 2);
+        let end = text.iter().position(|&unit| unit == 0).unwrap_or(text.len());
+        let text = String::from_utf16_lossy(&text[..end]);
+        let _ = GlobalUnlock(block);
+        Some(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn web_searches_are_escaped() {
+        assert_eq!(super::web_search("c++ & ü"), "https://www.google.com/search?q=c%2B%2B%20%26%20%C3%BC");
+    }
+}
