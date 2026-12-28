@@ -176,6 +176,18 @@ fn icon(entry: &Entry, size: i32) -> Result<Pixels> {
     }
 }
 
+/// Drawing expects colours multiplied by their alpha. A colour above its alpha gives away that they are not.
+fn premultiply(data: &mut [u8]) {
+    let pixels = data.as_chunks_mut::<4>().0;
+    if pixels.iter().any(|[b, g, r, a]| b > a || g > a || r > a) {
+        for [b, g, r, a] in pixels {
+            for color in [b, g, r] {
+                *color = (u16::from(*color) * u16::from(*a) / 255) as u8;
+            }
+        }
+    }
+}
+
 fn copy_pixels(bitmap: HBITMAP) -> Option<Pixels> {
     let mut info = BITMAP::default();
     // SAFETY: `info` has the size passed along; `data` holds width * height * 4 bytes, which is what
@@ -208,6 +220,7 @@ fn copy_pixels(bitmap: HBITMAP) -> Option<Pixels> {
         if data.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0) {
             data.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel[3] = 255);
         }
+        premultiply(&mut data);
         Some(Pixels { width, height, data })
     }
 }
@@ -215,6 +228,15 @@ fn copy_pixels(bitmap: HBITMAP) -> Option<Pixels> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_straight_alpha_is_multiplied() {
+        let mut straight = [255, 0, 0, 128];
+        premultiply(&mut straight);
+        assert_eq!(straight, [128, 0, 0, 128]);
+        premultiply(&mut straight);
+        assert_eq!(straight, [128, 0, 0, 128]);
+    }
 
     #[test]
     fn websites_and_manuals_are_no_apps() {

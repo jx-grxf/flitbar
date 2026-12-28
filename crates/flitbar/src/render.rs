@@ -7,8 +7,8 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
     D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE,
-    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-    D2D1CreateDevice, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1SolidColorBrush,
+    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateDevice, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
@@ -21,9 +21,10 @@ use windows::Win32::Graphics::DirectComposition::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
-    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_HIT_TEST_METRICS, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory,
+    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_HIT_TEST_METRICS,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFactory3, IDWriteRenderingParams3,
     IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -62,12 +63,42 @@ struct Formats {
     glyph: IDWriteTextFormat,
 }
 
+/// How text is smoothed on glass and on a solid colour.
+struct Smoothing {
+    gray: IDWriteRenderingParams3,
+    cleartype: IDWriteRenderingParams3,
+}
+
+impl Smoothing {
+    /// Takes over what the user set in the ClearType tuner, but always smooths vertically too.
+    fn new(factory: &IDWriteFactory) -> Result<Self> {
+        // SAFETY: plain COM calls without pointers.
+        unsafe {
+            let system = factory.CreateRenderingParams()?;
+            let factory: IDWriteFactory3 = factory.cast()?;
+            let create = |cleartype_level| {
+                factory.CreateCustomRenderingParams(
+                    system.GetGamma(),
+                    system.GetEnhancedContrast(),
+                    system.GetEnhancedContrast(),
+                    cleartype_level,
+                    system.GetPixelGeometry(),
+                    DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
+                    DWRITE_GRID_FIT_MODE_DISABLED,
+                )
+            };
+            Ok(Self { gray: create(0.0)?, cleartype: create(system.GetClearTypeLevel())? })
+        }
+    }
+}
+
 pub struct Renderer {
     context: ID2D1DeviceContext,
     brush: ID2D1SolidColorBrush,
     swap_chain: IDXGISwapChain1,
     text: IDWriteFactory,
     formats: Formats,
+    smoothing: Smoothing,
     bitmaps: HashMap<String, ID2D1Bitmap1>,
     // The visual tree lives as long as these do.
     _composition: (IDCompositionDevice, IDCompositionTarget, IDCompositionVisual),
@@ -98,7 +129,6 @@ impl Renderer {
 
             let context = D2D1CreateDevice(&dxgi, None)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             context.SetDpi(96.0 * scale, 96.0 * scale);
-            context.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let target = context.CreateBitmapFromDxgiSurface(
                 &swap_chain.GetBuffer::<IDXGISurface>(0)?,
                 Some(&D2D1_BITMAP_PROPERTIES1 {
@@ -134,6 +164,7 @@ impl Renderer {
                 format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                 Ok(format)
             };
+            let smoothing = Smoothing::new(&text)?;
             let formats = Formats {
                 query: format("Segoe UI Variable Display", metrics.query_size)?,
                 title: format("Segoe UI Variable Text", metrics.title_size)?,
@@ -147,14 +178,22 @@ impl Renderer {
                 format.SetTrimming(&trimming, &text.CreateEllipsisTrimmingSign(format)?)?;
             }
             let _composition = (composition, composition_target, visual);
-            Ok(Self { context, brush, swap_chain, text, formats, bitmaps: HashMap::new(), _composition })
+            Ok(Self { context, brush, swap_chain, text, formats, smoothing, bitmaps: HashMap::new(), _composition })
         }
     }
 
     pub fn draw(&mut self, view: &View) -> Result<()> {
         // SAFETY: drawing calls between `BeginDraw` and `EndDraw` on the thread that owns the context.
         unsafe {
+            // ClearType is sharper but needs an opaque background.
+            let (mode, params) = if view.theme.glass {
+                (D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, &self.smoothing.gray)
+            } else {
+                (D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE, &self.smoothing.cleartype)
+            };
             self.context.BeginDraw();
+            self.context.SetTextAntialiasMode(mode);
+            self.context.SetTextRenderingParams(params);
             self.context.Clear(Some(&view.theme.tint));
             let drawn = self.draw_bar(view).and_then(|()| self.draw_rows(view));
             self.context.EndDraw(None, None)?;
@@ -209,8 +248,18 @@ impl Renderer {
             self.draw_icon(view, row, left, top + (metrics.row - metrics.icon) / 2.0, selected)?;
 
             let right = metrics.width - MARGIN - 12.0;
-            let side = if selected && !row.hint.is_empty() { format!("{}  ↵", row.hint) } else { row.detail.clone() };
+            let side = if selected && !row.hint.is_empty() {
+                format!("{}  {RETURN_KEY}", row.hint)
+            } else {
+                row.detail.clone()
+            };
+            let side_units = side.encode_utf16().count() as u32;
             let side = self.layout(&side, &self.formats.detail, 260.0, metrics.row)?;
+            if selected && !row.hint.is_empty() {
+                let key = DWRITE_TEXT_RANGE { startPosition: side_units - 1, length: 1 };
+                // SAFETY: the range is the last character of the layout.
+                unsafe { side.SetFontFamilyName(w!("Segoe Fluent Icons"), key)? };
+            }
             let side_width = width(&side)?;
             let color = if selected && !row.hint.is_empty() { theme.accent } else { theme.muted };
             self.text_at(&side, right - side_width, top, color);
@@ -297,6 +346,8 @@ impl Renderer {
     }
 }
 
+/// The return key in Segoe Fluent Icons.
+const RETURN_KEY: char = '\u{E751}';
 const BOLD: DWRITE_FONT_WEIGHT = DWRITE_FONT_WEIGHT_BOLD;
 const PIXELS: D2D1_PIXEL_FORMAT =
     D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };

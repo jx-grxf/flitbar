@@ -2,7 +2,7 @@ use flitbar_core::settings::Look;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Dwm::DwmGetColorizationColor;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-use windows::core::{BOOL, w};
+use windows::core::{BOOL, PCWSTR, w};
 
 /// Sizes in device independent pixels.
 pub struct Metrics {
@@ -52,6 +52,8 @@ impl Metrics {
 
 pub struct Theme {
     pub dark: bool,
+    /// Whether Windows shows what is behind the window. Without it the window is one solid colour.
+    pub glass: bool,
     pub tint: D2D1_COLOR_F,
     pub text: D2D1_COLOR_F,
     pub muted: D2D1_COLOR_F,
@@ -67,7 +69,8 @@ fn rgba(rgb: u32, a: f32) -> D2D1_COLOR_F {
 
 impl Theme {
     pub fn current(look: Look) -> Self {
-        let dark = prefers_dark();
+        let dark = !personalize(w!("AppsUseLightTheme"));
+        let glass = personalize(w!("EnableTransparency"));
         let accent = match look {
             Look::Neutral if dark => lighter(windows_accent()),
             Look::Neutral => windows_accent(),
@@ -78,7 +81,8 @@ impl Theme {
         if dark {
             Self {
                 dark,
-                tint: rgba(0x14151B, 0.55),
+                glass,
+                tint: if glass { rgba(0x14151B, 0.55) } else { rgba(0x26272D, 1.0) },
                 text: rgba(0xF6F6F8, 1.0),
                 muted: rgba(0xFFFFFF, 0.60),
                 line: rgba(0xFFFFFF, 0.09),
@@ -88,7 +92,8 @@ impl Theme {
         } else {
             Self {
                 dark,
-                tint: rgba(0xFFFFFF, 0.55),
+                glass,
+                tint: if glass { rgba(0xFFFFFF, 0.55) } else { rgba(0xF7F7F9, 1.0) },
                 text: rgba(0x17181D, 1.0),
                 muted: rgba(0x000000, 0.62),
                 line: rgba(0x000000, 0.09),
@@ -104,21 +109,22 @@ fn lighter(rgb: u32) -> u32 {
     ((rgb & 0xFE_FEFE) >> 1) + 0x7F_7F7F
 }
 
-fn prefers_dark() -> bool {
-    let (mut light, mut size) = (1u32, 4u32);
-    // SAFETY: `light` is a DWORD and `size` holds its size, as RRF_RT_REG_DWORD requires.
+/// A switch of the Windows colour settings, on if it was never touched.
+fn personalize(name: PCWSTR) -> bool {
+    let (mut value, mut size) = (1u32, 4u32);
+    // SAFETY: `value` is a DWORD and `size` holds its size, as RRF_RT_REG_DWORD requires.
     let result = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
             w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
-            w!("AppsUseLightTheme"),
+            name,
             RRF_RT_REG_DWORD,
             None,
-            Some((&raw mut light).cast()),
+            Some((&raw mut value).cast()),
             Some(&mut size),
         )
     };
-    result.is_ok() && light == 0
+    result.is_err() || value != 0
 }
 
 fn windows_accent() -> u32 {
