@@ -1,5 +1,8 @@
 //! Draws the items of a page.
 
+use std::collections::HashMap;
+
+use flitbar_core::motion::Motion;
 use flitbar_core::settings::Look;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
@@ -41,8 +44,15 @@ pub struct Scene<'a> {
     pub focused: Option<&'a Action>,
     pub scroll: f32,
     pub welcome: bool,
-    /// Counts up while something is busy.
-    pub tick: u32,
+    /// From 0 when a page appears to 1, and from which side it comes.
+    pub page: f32,
+    pub from: f32,
+    /// Where the mark of the current tab is.
+    pub tab: f32,
+    /// How far each switch is on.
+    pub switches: &'a HashMap<String, Motion>,
+    /// Seconds something has been busy.
+    pub busy: f32,
 }
 
 fn rect(area: &Area) -> D2D_RECT_F {
@@ -97,6 +107,9 @@ impl Painter {
     fn draw_items(&self, scene: &Scene) -> Result<()> {
         if !scene.welcome {
             self.canvas.fill(0.0, 0.0, SIDE, HEIGHT, 0.0, faint(scene.theme.text, 0.035));
+            if let Some(tab) = scene.items.iter().find(|item| matches!(item.part, Part::Tab { .. })) {
+                self.surface(&Area { top: scene.tab, ..tab.area }, scene.theme.selection);
+            }
         }
         for item in scene.items.iter().filter(|item| !item.scrolls) {
             self.item(scene, item)?;
@@ -132,7 +145,11 @@ impl Painter {
     }
 
     fn item(&self, scene: &Scene, item: &Item) -> Result<()> {
-        let (theme, area) = (scene.theme, &item.area);
+        let theme = scene.theme;
+        let (left, opacity) =
+            if item.stays() { (0.0, 1.0) } else { ((1.0 - scene.page) * scene.from * 26.0, scene.page) };
+        self.canvas.fade(opacity);
+        let area = &Area { left: item.area.left + left, ..item.area };
         let hovered = item.action.is_some() && scene.hovered == item.action.as_ref();
         let card = faint(theme.text, if hovered { 0.10 } else { 0.055 });
         match &item.part {
@@ -143,7 +160,7 @@ impl Painter {
                     let target = rect(&Area { left, width: size, ..*area });
                     let mode = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
                     // SAFETY: between `begin` and `end`.
-                    unsafe { self.canvas.context.DrawBitmap(logo, Some(&target), 1.0, mode, None, None) };
+                    unsafe { self.canvas.context.DrawBitmap(logo, Some(&target), opacity, mode, None, None) };
                 }
             }
             Part::Title { text, centered } => {
@@ -170,8 +187,8 @@ impl Painter {
                 self.write(text, &self.key, *area, front)?;
             }
             Part::Tab { icon, text, selected } => {
-                if *selected || hovered {
-                    self.surface(area, if *selected { theme.selection } else { faint(theme.text, 0.06) });
+                if hovered && !*selected {
+                    self.surface(area, faint(theme.text, 0.06));
                 }
                 let color = if *selected { theme.accent } else { theme.muted };
                 let glyph = Area { left: area.left + 8.0, width: 26.0, ..*area };
@@ -182,7 +199,8 @@ impl Painter {
             Part::Switch { text, detail, on } => {
                 self.surface(area, card);
                 self.two_lines(theme, area, area.left + PAD, 70.0, text, detail)?;
-                self.toggle(theme, area, *on);
+                let value = scene.switches.get(text).map_or(f32::from(u8::from(*on)), |motion| motion.value);
+                self.toggle(theme, area, value);
             }
             Part::Choice { icon, text, detail, selected } => {
                 self.surface(area, if *selected { theme.selection } else { card });
@@ -213,10 +231,11 @@ impl Painter {
                 if *busy {
                     // A light that wanders along the bottom, because nobody knows the end before reaching it.
                     let (from, to) = (area.left + 8.0, area.left + area.width - 8.0);
-                    let at = (scene.tick % 40) as f32 / 40.0;
-                    let head = from + (to - from) * at;
+                    let at = (scene.busy / 1.4).fract();
+                    let start = from + (to - from + 90.0) * at - 90.0;
+                    let (start, end) = (start.max(from), (start + 90.0).min(to));
                     let bottom = area.top + area.height;
-                    self.canvas.fill(head, bottom - 3.0, (head + 70.0).min(to), bottom - 1.0, 1.0, theme.accent);
+                    self.canvas.fill(start, bottom - 3.0, end, bottom - 1.0, 1.0, theme.accent);
                 }
             }
             Part::Dots { step, of } => {
@@ -251,19 +270,18 @@ impl Painter {
         Ok(())
     }
 
-    fn toggle(&self, theme: &Theme, area: &Area, on: bool) {
+    fn toggle(&self, theme: &Theme, area: &Area, on: f32) {
         let (wide, high) = (40.0, 20.0);
         let left = area.left + area.width - PAD - wide;
         let top = area.top + (area.height - high) / 2.0;
         let shape = D2D_RECT_F { left, top, right: left + wide, bottom: top + high };
-        let knob = |x: f32, color| self.canvas.fill(x, top + 4.0, x + 12.0, top + 16.0, 6.0, color);
-        if on {
-            self.canvas.fill(shape.left, shape.top, shape.right, shape.bottom, high / 2.0, theme.accent);
-            knob(left + wide - 16.0, theme.on_accent);
-        } else {
+        if on < 1.0 {
             self.canvas.outline(shape, high / 2.0, 1.2, theme.muted);
-            knob(left + 4.0, theme.muted);
         }
+        self.canvas.fill(shape.left, shape.top, shape.right, shape.bottom, high / 2.0, faint(theme.accent, on));
+        let x = left + 4.0 + on * (wide - 20.0);
+        let color = if on > 0.5 { theme.on_accent } else { theme.muted };
+        self.canvas.fill(x, top + 4.0, x + 12.0, top + 16.0, 6.0, color);
     }
 
     fn keys(&self, theme: &Theme, area: &Area, keys: &[String], card: D2D1_COLOR_F, centered: bool) -> Result<()> {

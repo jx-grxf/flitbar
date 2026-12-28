@@ -4,6 +4,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flitbar_core::field::{Move, TextField};
+use flitbar_core::motion::Motion;
 use flitbar_core::settings::{Hotkey, Settings};
 use flitbar_index::{FileQuery, Speed};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -12,28 +13,27 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmFlush,
     DwmSetWindowAttribute,
 };
-use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ValidateRect,
-};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
     UnregisterHotKey, VIRTUAL_KEY, VK_A, VK_BACK, VK_C, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME,
-    VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP, VK_V, VK_X,
+    VK_LEFT, VK_OEM_COMMA, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP, VK_V, VK_X,
 };
-use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
+use windows::Win32::UI::Shell::{NIN_SELECT, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result, w};
 
 use crate::catalog::{self, Loaded, Pixels};
 use crate::files::Files;
 use crate::panel::{self, Page};
-use crate::render::{Renderer, View};
+use crate::render::{GEAR, MARGIN, Renderer, View};
 use crate::search::{Action, Command, Row, Search};
 use crate::store::Store;
 use crate::theme::{Metrics, Theme};
+use crate::tray::{self, Choice};
 use crate::{autostart, open, ports};
 
 pub const CLASS: PCWSTR = w!("FlitbarWindow");
@@ -43,11 +43,14 @@ pub const HIDE: u32 = WM_APP + 1;
 /// Posted by `flitbar --quit`, which the installer uses.
 pub const QUIT: u32 = WM_APP + 4;
 const LOADED: u32 = WM_APP + 2;
+const TRAY: u32 = WM_APP + 6;
 /// Posted when the settings on disk changed.
 pub const CHECK_SETTINGS: u32 = WM_APP + 3;
 /// Sent to free the hotkey while a new one is chosen, and to take it back.
 pub const HOTKEY_PAUSE: u32 = WM_APP + 5;
 
+/// Enter on the icon next to the clock. Missing in the `windows` crate.
+const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
 const HOTKEY: i32 = 1;
 const CARET: usize = 1;
 const RESCAN_AFTER: Duration = Duration::from_secs(600);
@@ -82,12 +85,27 @@ struct App {
     /// The process that ends with the next Enter.
     armed: Option<(u16, u32)>,
     visible: bool,
+    motion: Moving,
+    gear: bool,
+    /// Sent by Explorer when the taskbar is new, after a crash for example.
+    taskbar_created: u32,
     caret: bool,
     surrogate: Option<u16>,
     mouse: POINT,
     loaded: (Sender<Loaded>, Receiver<Loaded>),
     scanned: Instant,
     bench: Option<Sender<Event>>,
+}
+
+/// What moves on the screen. While nothing does, nothing is drawn.
+#[derive(Default)]
+struct Moving {
+    wanted: bool,
+    /// From 0 when the window opens to 1.
+    open: Motion,
+    height: Motion,
+    highlight: Motion,
+    last: Option<Instant>,
 }
 
 thread_local! {
@@ -138,6 +156,10 @@ pub fn run(bench: Option<Bench>) -> Result<()> {
         selected: 0,
         armed: None,
         visible: false,
+        motion: Moving::default(),
+        gear: false,
+        // SAFETY: a constant string.
+        taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
         caret: true,
         surrogate: None,
         mouse: POINT::default(),
@@ -151,6 +173,7 @@ pub fn run(bench: Option<Bench>) -> Result<()> {
     app.place();
     app.prepare();
     app.scan();
+    app.show_tray();
     if let Err(message) = app.register_hotkey() {
         notice = Some(message);
     }
@@ -167,15 +190,53 @@ pub fn run(bench: Option<Bench>) -> Result<()> {
         let window = window.0 as isize;
         std::thread::spawn(move || driver(window));
     }
+    message_loop();
+    // Before the thread ends. The destructors of thread locals run when Windows already takes the process
+    // apart, and Direct3D crashes there.
+    panel::discard();
+    drop(APP.take());
+    Ok(())
+}
+
+fn message_loop() {
     let mut message = MSG::default();
     // SAFETY: a standard message loop, `message` is valid for every call.
     unsafe {
-        while GetMessageW(&mut message, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&message);
-            DispatchMessageW(&message);
+        loop {
+            if move_on() {
+                // Keys and clicks come before the next picture.
+                while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                    if message.message == WM_QUIT {
+                        return;
+                    }
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+                let _ = DwmFlush();
+            } else {
+                if !GetMessageW(&mut message, None, 0, 0).as_bool() {
+                    return;
+                }
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
         }
     }
-    Ok(())
+}
+
+/// Draws the next step of everything that moves. `false` when all is at rest.
+fn move_on() -> bool {
+    let search = APP.with(|app| app.try_borrow_mut().is_ok_and(|mut app| app.as_mut().is_some_and(App::move_on)));
+    panel::move_on() | search
+}
+
+/// Whether Windows shows animations. People switch them off because movement makes them sick.
+pub fn animations() -> bool {
+    let mut on = windows::core::BOOL(1);
+    // SAFETY: the setting is a BOOL and the pointer valid for the call.
+    let known =
+        unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut on).cast()), Default::default()) };
+    known.is_err() || on.as_bool()
 }
 
 fn create_window() -> Result<HWND> {
@@ -211,6 +272,20 @@ fn create_window() -> Result<HWND> {
 }
 
 extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if message == TRAY && lparam.0 as u32 & 0xFFFF == WM_CONTEXTMENU {
+        // The menu has a message loop of its own, so `App` must not be in use meanwhile.
+        let hotkey = APP.with(|app| Some(app.try_borrow().ok()?.as_ref()?.settings.hotkey.to_string()));
+        if let Some(choice) = tray::menu(window, &hotkey.unwrap_or_default()) {
+            APP.with(|app| {
+                if let Ok(mut app) = app.try_borrow_mut()
+                    && let Some(app) = app.as_mut()
+                {
+                    app.choose(choice);
+                }
+            });
+        }
+        return LRESULT(0);
+    }
     // Showing or moving the window sends messages while `App` is in use. Those take the default way,
     // only losing the focus has to be remembered.
     let handled = APP.with(|app| match app.try_borrow_mut() {
@@ -235,6 +310,8 @@ impl App {
             SHOW => self.show(),
             HIDE | WM_CLOSE => self.hide(),
             QUIT => self.command(Command::Quit),
+            TRAY if [NIN_SELECT, NIN_KEYSELECT].contains(&(lparam.0 as u32 & 0xFFFF)) => self.show(),
+            _ if message == self.taskbar_created => self.show_tray(),
             WM_ACTIVATE if wparam.0 & 0xFFFF == WA_INACTIVE as usize => self.hide(),
             LOADED => self.take_loaded(),
             CHECK_SETTINGS => self.reload_settings(),
@@ -256,6 +333,9 @@ impl App {
             // Releasing Alt after the hotkey would otherwise enter a menu that does not exist.
             WM_SYSCOMMAND if wparam.0 & 0xFFF0 == SC_KEYMENU as usize => {}
             WM_MOUSEMOVE => self.hover(),
+            WM_LBUTTONUP if self.over_gear(lparam.0 as i16, (lparam.0 >> 16) as i16) => {
+                self.command(Command::Settings);
+            }
             WM_LBUTTONUP => {
                 if let Some(index) = self.row_at((lparam.0 >> 16) as i16) {
                     self.selected = index;
@@ -265,10 +345,6 @@ impl App {
             WM_TIMER => {
                 self.caret = !self.caret;
                 self.draw();
-            }
-            WM_PAINT => {
-                // SAFETY: our own window; DirectComposition keeps the picture, there is nothing to repaint.
-                let _ = unsafe { ValidateRect(Some(self.window), None) };
             }
             WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
                 self.theme = Theme::current(self.settings.look);
@@ -297,6 +373,19 @@ impl App {
         Some(LRESULT(0))
     }
 
+    /// Only a layered window can fade in, but such a window may lose the glass.
+    fn allow_fading(&self) {
+        // SAFETY: our own window.
+        unsafe {
+            let style = GetWindowLongPtrW(self.window, GWL_EXSTYLE);
+            let layered = WS_EX_LAYERED.0 as isize;
+            let wanted = if self.theme.glass { style & !layered } else { style | layered };
+            if wanted != style {
+                SetWindowLongPtrW(self.window, GWL_EXSTYLE, wanted);
+            }
+        }
+    }
+
     fn style_window(&self) {
         let set = |attribute: DWMWINDOWATTRIBUTE, value: i32| {
             // SAFETY: every attribute used here is a 4 byte value. Older builds refuse unknown ones.
@@ -309,6 +398,48 @@ impl App {
         let margins = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
         // SAFETY: `margins` is valid for the call.
         let _ = unsafe { DwmExtendFrameIntoClientArea(self.window, &margins) };
+    }
+
+    fn show_tray(&self) {
+        // The benchmark has no icon of its own.
+        if self.settings.tray && self.bench.is_none() {
+            tray::show(self.window, TRAY, &format!("Flitbar ({})", self.settings.hotkey));
+        } else {
+            tray::hide(self.window);
+        }
+    }
+
+    fn choose(&mut self, choice: Choice) {
+        match choice {
+            Choice::Open => self.show(),
+            Choice::Settings => self.command(Command::Settings),
+            Choice::Quit => self.command(Command::Quit),
+        }
+    }
+
+    fn over_gear(&self, x: i16, y: i16) -> bool {
+        let (x, y) = (f32::from(x) / self.scale, f32::from(y) / self.scale);
+        let left = self.metrics.width - MARGIN - GEAR;
+        self.field.text().is_empty() && (left..left + GEAR).contains(&x) && (0.0..self.metrics.bar).contains(&y)
+    }
+
+    fn move_on(&mut self) -> bool {
+        let motion = &mut self.motion;
+        if !motion.open.is_moving() && !motion.height.is_moving() && !motion.highlight.is_moving() {
+            motion.last = None;
+            return false;
+        }
+        let now = Instant::now();
+        // The first step is one frame long. After a pause the rest must not be skipped.
+        let seconds = motion.last.replace(now).map_or(0.008, |last| (now - last).as_secs_f32().min(0.035));
+        let resized = motion.open.step(seconds, 0.045, 0.01) | motion.height.step(seconds, 0.045, 0.5);
+        if motion.highlight.step(seconds, 0.03, 0.01) {
+            self.draw();
+        }
+        if resized {
+            self.set_position();
+        }
+        true
     }
 
     fn register_hotkey(&self) -> std::result::Result<(), String> {
@@ -353,6 +484,13 @@ impl App {
     fn show(&mut self) {
         self.place();
         self.caret = true;
+        self.gear = false;
+        self.motion.wanted = self.bench.is_none() && animations();
+        self.allow_fading();
+        if !self.visible {
+            self.motion.open.jump(if self.motion.wanted { 0.0 } else { 1.0 });
+            self.motion.open.go(1.0);
+        }
         self.resize();
         self.draw();
         self.visible = true;
@@ -503,6 +641,7 @@ impl App {
 
     fn apply(&mut self, settings: Settings) {
         let hotkey_changed = settings.hotkey != self.settings.hotkey;
+        let tray_changed = settings.tray != self.settings.tray;
         if let Some(files) = self.files.as_ref().filter(|_| settings.files != self.settings.files) {
             files.configure(&settings.files, Speed::Fast);
         }
@@ -514,6 +653,9 @@ impl App {
         self.style_window();
         self.place();
         self.update();
+        if hotkey_changed || tray_changed {
+            self.show_tray();
+        }
         if hotkey_changed && let Err(message) = self.register_hotkey() {
             self.note(&message);
         }
@@ -540,12 +682,43 @@ impl App {
         self.draw();
     }
 
-    fn resize(&self) {
+    /// The window follows the number of rows, the highlight the first row or a jump of the selection.
+    fn resize(&mut self) {
+        let height = self.metrics.height(self.rows.len());
+        if self.visible && self.motion.wanted {
+            self.motion.height.go(height);
+        } else {
+            self.motion.height.jump(height);
+        }
+        self.motion.highlight.jump(self.selected as f32);
+        self.set_position();
+    }
+
+    fn set_position(&self) {
+        let open = self.motion.open.value;
+        // It opens from slightly above.
+        let top = self.origin.y - ((1.0 - open) * 10.0 * self.scale) as i32;
         let width = (self.metrics.width * self.scale).round() as i32;
-        let height = (self.metrics.height(self.rows.len()) * self.scale).round() as i32;
+        let height = (self.motion.height.value * self.scale).round() as i32;
         let flags = SWP_NOACTIVATE | SWP_NOZORDER;
         // SAFETY: our own window.
-        let _ = unsafe { SetWindowPos(self.window, None, self.origin.x, self.origin.y, width, height, flags) };
+        unsafe {
+            if !self.theme.glass {
+                let alpha = (open * 255.0).round() as u8;
+                let _ = SetLayeredWindowAttributes(self.window, Default::default(), alpha, LWA_ALPHA);
+            }
+            let _ = SetWindowPos(self.window, None, self.origin.x, top, width, height, flags);
+        }
+    }
+
+    fn select(&mut self, index: usize) {
+        self.selected = index;
+        if self.motion.wanted {
+            self.motion.highlight.go(index as f32);
+        } else {
+            self.motion.highlight.jump(index as f32);
+        }
+        self.draw();
     }
 
     fn draw(&mut self) {
@@ -569,6 +742,8 @@ impl App {
                 caret: self.caret,
                 rows: &self.rows,
                 selected: self.selected,
+                highlight: self.motion.highlight.value,
+                gear: self.gear,
                 hint: row.map_or("", |row| row.hint_with(held(VK_CONTROL), held(VK_SHIFT))),
                 metrics: &self.metrics,
                 theme: &self.theme,
@@ -614,6 +789,7 @@ impl App {
             VK_DOWN | VK_UP => return self.step(key == VK_DOWN),
             VK_BACK => self.field.delete(step(Move::WordLeft, Move::Left)),
             VK_DELETE => self.field.delete(step(Move::WordRight, Move::Right)),
+            VK_OEM_COMMA if ctrl => return self.command(Command::Settings),
             VK_V if ctrl => self.field.insert(&open::paste(self.window).unwrap_or_default()),
             VK_X if ctrl && !self.field.selected().is_empty() => {
                 if open::copy(self.window, self.field.selected()).is_ok() {
@@ -650,7 +826,7 @@ impl App {
             self.resize();
         } else {
             let count = self.rows.len();
-            self.selected = (self.selected + if down { 1 } else { count - 1 }) % count;
+            return self.select((self.selected + if down { 1 } else { count - 1 }) % count);
         }
         self.draw();
     }
@@ -670,10 +846,14 @@ impl App {
             return;
         }
         self.mouse = mouse;
+        let gear = self.over_gear((mouse.x - self.origin.x) as i16, (mouse.y - self.origin.y) as i16);
+        if gear != self.gear {
+            self.gear = gear;
+            self.draw();
+        }
         let row = self.row_at((mouse.y - self.origin.y) as i16);
         if let Some(index) = row.filter(|&index| index != self.selected) {
-            self.selected = index;
-            self.draw();
+            self.select(index);
         }
     }
 
@@ -777,6 +957,7 @@ impl App {
                 return self.note(&message);
             }
             Command::Quit => {
+                tray::hide(self.window);
                 // SAFETY: our own window on its own thread. `WM_DESTROY` arrives while `App` is in use,
                 // so the loop is ended here.
                 unsafe {

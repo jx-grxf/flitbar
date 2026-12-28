@@ -31,6 +31,14 @@ jobs:
           # Flitbar has no console, so only a pipe makes PowerShell wait for it.
           $version = ./target/release/flitbar.exe --version | Out-String
           if ($version -notmatch '^flitbar \d') { throw "unexpected output: $version" }
+      - name: Flitbar runs and quits without crashing
+        run: |
+          $flitbar = Start-Process target\release\flitbar.exe -PassThru
+          $null = $flitbar.Handle
+          Start-Sleep 5
+          Start-Process target\release\flitbar.exe -ArgumentList '--quit' -Wait
+          if (-not $flitbar.WaitForExit(10000)) { throw 'Flitbar does not quit' }
+          if ($flitbar.ExitCode -ne 0) { throw ('exit code 0x{0:x8}' -f $flitbar.ExitCode) }
       - run: ./packaging/install-inno-setup.ps1
       - name: Installer installs, starts and uninstalls
         run: |

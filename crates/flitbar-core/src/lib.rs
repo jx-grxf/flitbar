@@ -5,4 +5,5 @@ pub mod convert;
 pub mod field;
 pub mod history;
 pub mod matching;
+pub mod motion;
 pub mod settings;

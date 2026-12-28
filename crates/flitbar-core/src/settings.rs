@@ -53,6 +53,8 @@ pub struct Settings {
     pub hotkey: Hotkey,
     pub look: Look,
     pub start: Start,
+    /// Whether there is an icon next to the clock.
+    pub tray: bool,
     /// Program that opens repositories. Without it Flitbar looks for VS Code.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
@@ -66,6 +68,7 @@ impl Default for Settings {
             hotkey: Hotkey { alt: true, ..Hotkey::plain(0x20) },
             look: Look::default(),
             start: Start::default(),
+            tray: true,
             editor: None,
             files: Files::default(),
         }

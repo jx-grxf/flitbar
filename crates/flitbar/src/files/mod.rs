@@ -202,7 +202,8 @@ impl Keeper {
         match order {
             Order::Configure(settings, speed) => {
                 let exclusions = Exclusions::new(&settings.exclude);
-                let changed = exclusions != *self.exclusions;
+                // At the start there is nothing to read again, the saved index was made with the same list.
+                let changed = exclusions != *self.exclusions && !self.volumes().is_empty();
                 self.settings = settings;
                 self.exclusions = Arc::new(exclusions);
                 if changed {

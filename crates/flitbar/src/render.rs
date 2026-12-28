@@ -16,7 +16,9 @@ use crate::catalog::Pixels;
 use crate::search::{Action, Icon, Row};
 use crate::theme::{Metrics, Theme};
 
-const MARGIN: f32 = 8.0;
+pub const MARGIN: f32 = 8.0;
+/// Width of the button that opens the settings.
+pub const GEAR: f32 = 48.0;
 
 pub struct View<'a> {
     pub text: &'a str,
@@ -26,6 +28,10 @@ pub struct View<'a> {
     pub caret: bool,
     pub rows: &'a [Row],
     pub selected: usize,
+    /// Where the highlight is, in rows. Between two rows while it moves.
+    pub highlight: f32,
+    /// Whether the mouse is over the way to the settings.
+    pub gear: bool,
     /// What Enter does with the selected row.
     pub hint: &'a str,
     pub metrics: &'a Metrics,
@@ -98,6 +104,11 @@ impl Renderer {
             }
             self.canvas.context.PopAxisAlignedClip();
         }
+        if view.text.is_empty() {
+            let layout = self.canvas.layout("\u{E713}", &self.formats.glyph, GEAR, metrics.bar)?;
+            let color = if view.gear { theme.accent } else { theme.muted };
+            self.canvas.text_at(&layout, metrics.width - MARGIN - GEAR, 0.0, color);
+        }
         if !view.rows.is_empty() {
             self.canvas.fill(0.0, metrics.bar - 1.0, metrics.width, metrics.bar, 0.0, theme.line);
         }
@@ -106,13 +117,14 @@ impl Renderer {
 
     fn draw_rows(&mut self, view: &View) -> Result<()> {
         let (metrics, theme) = (view.metrics, view.theme);
+        if !view.rows.is_empty() {
+            let top = metrics.bar + crate::theme::FOOT / 2.0 + view.highlight * metrics.row;
+            let (right, bottom) = (metrics.width - MARGIN, top + metrics.row - 1.0);
+            self.canvas.fill(MARGIN, top + 1.0, right, bottom, 8.0, theme.selection);
+        }
         for (index, row) in view.rows.iter().enumerate() {
             let selected = index == view.selected;
             let top = metrics.bar + crate::theme::FOOT / 2.0 + index as f32 * metrics.row;
-            if selected {
-                let (right, bottom) = (metrics.width - MARGIN, top + metrics.row - 1.0);
-                self.canvas.fill(MARGIN, top + 1.0, right, bottom, 8.0, theme.selection);
-            }
             let left = MARGIN + 10.0;
             self.draw_icon(view, row, left, top + (metrics.row - metrics.icon) / 2.0, selected)?;
 

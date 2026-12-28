@@ -17,17 +17,18 @@ pub enum Command {
     Quit,
 }
 
-const COMMANDS: [(&str, Command); 10] = [
-    ("Look: Glass", Command::Look(Look::Glass)),
-    ("Look: Neutral", Command::Look(Look::Neutral)),
-    ("Look: Compact", Command::Look(Look::Compact)),
-    ("Open with just the search bar", Command::Start(Start::Bar)),
-    ("Open with most used below the bar", Command::Start(Start::Recent)),
-    ("Start with Windows: on", Command::Autostart(true)),
-    ("Start with Windows: off", Command::Autostart(false)),
-    ("Index files again", Command::IndexAgain),
-    ("Flitbar Settings", Command::Settings),
-    ("Quit Flitbar", Command::Quit),
+/// Name, other words people try, in English and German, and what it does.
+const COMMANDS: [(&str, &str, Command); 10] = [
+    ("Look: Glass", "Aussehen Glas", Command::Look(Look::Glass)),
+    ("Look: Neutral", "Aussehen Windows", Command::Look(Look::Neutral)),
+    ("Look: Compact", "Aussehen Kompakt", Command::Look(Look::Compact)),
+    ("Open with just the search bar", "", Command::Start(Start::Bar)),
+    ("Open with most used below the bar", "", Command::Start(Start::Recent)),
+    ("Start with Windows: on", "Autostart an", Command::Autostart(true)),
+    ("Start with Windows: off", "Autostart aus", Command::Autostart(false)),
+    ("Index files again", "Dateien neu indexieren", Command::IndexAgain),
+    ("Flitbar Settings", "Einstellungen Optionen Preferences", Command::Settings),
+    ("Quit Flitbar", "Beenden Exit", Command::Quit),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,10 +171,10 @@ impl Search {
                 found.push((score, learned + app, self.entry_row(entry)));
             }
         }
-        for (name, command) in COMMANDS {
+        for (name, words, command) in COMMANDS {
             // Commands need a real hint of their name, or "s" would list half of them.
             if text.chars().count() >= 3
-                && let Some(score) = self.scorer.score(&query, name)
+                && let Some(score) = self.scorer.score(&query, name).max(self.scorer.score(&query, words))
             {
                 found.push((score, -40, Row::new(name.into(), "Flitbar", "Run", GEAR, Action::Run(command))));
             }
@@ -347,6 +348,12 @@ mod tests {
     fn words_are_marked_in_file_names() {
         assert_eq!(word_positions("Über Rechnung.pdf", "über *.PDF"), [0, 1, 2, 3, 13, 14, 15, 16]);
         assert!(word_positions("a", "long word").is_empty());
+    }
+
+    #[test]
+    fn german_words_find_the_settings() {
+        let rows = search().rows("einstellungen", Start::Bar, 8, 100);
+        assert_eq!(rows[0].action, Action::Run(Command::Settings));
     }
 
     #[test]
