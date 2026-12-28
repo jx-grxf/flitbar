@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -27,22 +28,46 @@ pub enum Start {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
+pub struct Files {
+    pub enabled: bool,
+    /// Folder names or full paths that are left out.
+    pub exclude: Vec<String>,
+    /// Drives the user switched on or off, by volume id. The others follow the default for their kind.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub drives: BTreeMap<String, bool>,
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        // What programs keep for themselves. Nobody searches there, and it is more than half of all files.
+        let exclude = [r"C:\Windows", r"C:\ProgramData", "AppData", "node_modules", ".git"];
+        Self { enabled: false, exclude: exclude.map(str::to_owned).into(), drives: BTreeMap::new() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
 pub struct Settings {
+    /// Whether the welcome was finished or closed.
+    pub welcomed: bool,
     pub hotkey: Hotkey,
     pub look: Look,
     pub start: Start,
     /// Program that opens repositories. Without it Flitbar looks for VS Code.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
+    pub files: Files,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            welcomed: false,
             hotkey: Hotkey { alt: true, ..Hotkey::plain(0x20) },
             look: Look::default(),
             start: Start::default(),
             editor: None,
+            files: Files::default(),
         }
     }
 }
@@ -168,6 +193,15 @@ mod tests {
         assert_eq!(Settings::from_toml("").unwrap(), Settings::default());
         let settings = Settings::from_toml("look = \"compact\"").unwrap();
         assert_eq!((settings.look, settings.hotkey.to_string().as_str()), (Look::Compact, "Alt+Space"));
+        assert_eq!(Settings::from_toml(&settings.to_toml()).unwrap(), settings);
+    }
+
+    #[test]
+    fn drives_and_exclusions_survive_a_round_trip() {
+        let mut settings = Settings { editor: Some(r"C:\vim.exe".into()), ..Settings::default() };
+        settings.files.enabled = true;
+        settings.files.drives.insert("1b5a".into(), false);
+        settings.files.exclude.push(r"D:\Old stuff".into());
         assert_eq!(Settings::from_toml(&settings.to_toml()).unwrap(), settings);
     }
 

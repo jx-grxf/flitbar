@@ -31,6 +31,18 @@ pub fn shell(target: &str, elevated: bool) -> std::result::Result<(), String> {
     }
 }
 
+/// Opens the folder something is in and selects it there.
+pub fn reveal(path: &str) -> std::result::Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    // Explorer reads its command line in its own way: only the path may be in quotes, not the whole argument.
+    // Windows allows no quotes in file names.
+    Command::new("explorer.exe")
+        .raw_arg(format!("/select,\"{path}\""))
+        .spawn()
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
 pub fn repository(path: &str, editor: Option<&str>) -> std::result::Result<(), String> {
     match editor.map(PathBuf::from).or_else(find_editor) {
         Some(editor) => Command::new(editor).arg(path).spawn().map(drop).map_err(|error| error.to_string()),

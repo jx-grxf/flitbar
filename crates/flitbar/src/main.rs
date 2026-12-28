@@ -3,8 +3,11 @@
 
 mod autostart;
 mod bench;
+mod canvas;
 mod catalog;
+mod files;
 mod open;
+mod panel;
 mod ports;
 mod render;
 mod search;

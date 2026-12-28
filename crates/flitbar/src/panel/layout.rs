@@ -1,0 +1,530 @@
+//! What is on each page and where. No Windows calls, so it can be tested.
+
+use flitbar_core::settings::{Look, Settings, Start};
+
+use crate::files::State;
+
+pub const WIDTH: f32 = 780.0;
+pub const HEIGHT: f32 = 580.0;
+/// Left of this are the names of the pages.
+pub const SIDE: f32 = 200.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Hello,
+    ChooseLook,
+    ChooseFiles,
+    Ready,
+    General,
+    Look,
+    Files,
+    About,
+}
+
+const STEPS: [Page; 4] = [Page::Hello, Page::ChooseLook, Page::ChooseFiles, Page::Ready];
+
+impl Page {
+    /// The position in the welcome, `None` for the settings.
+    pub fn step(self) -> Option<usize> {
+        STEPS.iter().position(|&page| page == self)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    Go(Page),
+    Finish,
+    Hotkey,
+    Look(Look),
+    Start(Start),
+    Autostart(bool),
+    /// Search files, reading them right away or quietly in the background.
+    Index {
+        quietly: bool,
+    },
+    NoFiles,
+    Rebuild,
+    Drive(String, bool),
+    AddFolder,
+    Include(String),
+    DefaultExclusions,
+    OpenFile,
+    OpenProject,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Area {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Area {
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        (self.left..self.left + self.width).contains(&x) && (self.top..self.top + self.height).contains(&y)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Part {
+    Logo,
+    Title {
+        text: String,
+        centered: bool,
+    },
+    Heading(String),
+    Text {
+        text: String,
+        centered: bool,
+    },
+    Problem(String),
+    /// The keys of the hotkey, one box each.
+    Keys(Vec<String>),
+    Button {
+        text: String,
+        main: bool,
+    },
+    Tab {
+        icon: char,
+        text: String,
+        selected: bool,
+    },
+    Switch {
+        text: String,
+        detail: String,
+        on: bool,
+    },
+    Choice {
+        icon: char,
+        text: String,
+        detail: String,
+        selected: bool,
+    },
+    LookCard {
+        look: Look,
+        selected: bool,
+    },
+    /// A line with a button at its right end.
+    Line {
+        text: String,
+        detail: String,
+        button: String,
+    },
+    Status {
+        text: String,
+        busy: bool,
+    },
+    Dots {
+        step: usize,
+        of: usize,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub area: Area,
+    pub part: Part,
+    pub action: Option<Action>,
+    /// Moves with the wheel.
+    pub scrolls: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DriveLine {
+    pub id: String,
+    pub root: String,
+    pub label: String,
+    pub removable: bool,
+    pub on: bool,
+    pub state: Option<State>,
+}
+
+/// Everything a page shows.
+pub struct Facts {
+    pub page: Page,
+    pub settings: Settings,
+    pub autostart: bool,
+    /// Waiting for the keys of a new hotkey.
+    pub capturing: bool,
+    pub problem: Option<String>,
+    pub drives: Vec<DriveLine>,
+}
+
+struct Builder {
+    items: Vec<Item>,
+    left: f32,
+    width: f32,
+    top: f32,
+    scrolls: bool,
+}
+
+impl Builder {
+    fn add(&mut self, height: f32, gap: f32, part: Part, action: Option<Action>) {
+        let area = Area { left: self.left, top: self.top, width: self.width, height };
+        self.items.push(Item { area, part, action, scrolls: self.scrolls });
+        self.top += height + gap;
+    }
+
+    /// Several items next to each other.
+    fn row(&mut self, height: f32, gap: f32, parts: Vec<(Part, Option<Action>)>) {
+        const SPACE: f32 = 12.0;
+        let width = (self.width - SPACE * (parts.len() as f32 - 1.0)) / parts.len() as f32;
+        for (index, (part, action)) in parts.into_iter().enumerate() {
+            let area = Area { left: self.left + index as f32 * (width + SPACE), top: self.top, width, height };
+            self.items.push(Item { area, part, action, scrolls: self.scrolls });
+        }
+        self.top += height + gap;
+    }
+
+    fn at(&mut self, area: Area, part: Part, action: Action) {
+        self.items.push(Item { area, part, action: Some(action), scrolls: false });
+    }
+
+    fn title(&mut self, text: &str, centered: bool) {
+        self.add(38.0, 6.0, Part::Title { text: text.into(), centered }, None);
+    }
+
+    fn heading(&mut self, text: &str) {
+        self.top += 10.0;
+        self.add(22.0, 6.0, Part::Heading(text.into()), None);
+    }
+
+    fn text(&mut self, text: &str, lines: usize, centered: bool) {
+        self.add(20.0 * lines as f32, 10.0, Part::Text { text: text.into(), centered }, None);
+    }
+
+    fn switch(&mut self, text: &str, detail: &str, on: bool, action: Action) {
+        self.add(56.0, 8.0, Part::Switch { text: text.into(), detail: detail.into(), on }, Some(action));
+    }
+
+    fn hotkey(&mut self, facts: &Facts) {
+        let keys = if facts.capturing {
+            vec!["Press the new keys".to_owned()]
+        } else {
+            facts.settings.hotkey.to_string().split('+').map(str::to_owned).collect()
+        };
+        self.add(58.0, 8.0, Part::Keys(keys), Some(Action::Hotkey));
+        if let Some(problem) = &facts.problem {
+            self.add(20.0, 8.0, Part::Problem(problem.clone()), None);
+        }
+    }
+
+    fn looks(&mut self, look: Look) {
+        let card = |card| (Part::LookCard { look: card, selected: card == look }, Some(Action::Look(card)));
+        self.row(138.0, 12.0, [Look::Glass, Look::Neutral, Look::Compact].map(card).into());
+    }
+
+    fn start(&mut self, start: Start) {
+        let on = start == Start::Recent;
+        let other = if on { Start::Bar } else { Start::Recent };
+        self.switch("Show what you use most", "Below the empty search bar", on, Action::Start(other));
+    }
+
+    fn drives(&mut self, facts: &Facts) {
+        for drive in &facts.drives {
+            let letter = drive.root.trim_end_matches('\\');
+            let name = match drive.label.as_str() {
+                "" if drive.removable => format!("USB drive ({letter})"),
+                "" => format!("Local disk ({letter})"),
+                label => format!("{label} ({letter})"),
+            };
+            let detail = match drive.state.filter(|_| drive.on) {
+                Some(state) => describe(state),
+                None if drive.on => "Starts in a moment".into(),
+                None if drive.removable => "Can be unplugged, off unless you want it".into(),
+                None => "Not searched".into(),
+            };
+            self.switch(&name, &detail, drive.on, Action::Drive(drive.id.clone(), !drive.on));
+        }
+    }
+}
+
+fn describe(state: State) -> String {
+    match state {
+        State::Waiting => "Waiting for its turn".into(),
+        State::Scanning(found) => format!("Indexing, {} so far", thousands(found)),
+        State::Ready(count) => format!("{} files and folders", thousands(count)),
+        State::Unreadable => "Cannot be read".into(),
+    }
+}
+
+fn thousands(number: usize) -> String {
+    let digits = number.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// One line about all drives together.
+fn status(facts: &Facts) -> Part {
+    if !facts.settings.files.enabled {
+        return Part::Status { text: "File search is off".into(), busy: false };
+    }
+    let states: Vec<State> = facts.drives.iter().filter(|drive| drive.on).filter_map(|drive| drive.state).collect();
+    let count = states.iter().map(|state| match state {
+        State::Scanning(count) | State::Ready(count) => *count,
+        _ => 0,
+    });
+    let count = thousands(count.sum());
+    let busy = states.is_empty() || states.iter().any(|state| matches!(state, State::Scanning(_) | State::Waiting));
+    let text =
+        if busy { format!("Indexing, {count} so far") } else { format!("Up to date, {count} files and folders") };
+    Part::Status { text, busy }
+}
+
+pub fn items(facts: &Facts) -> Vec<Item> {
+    match facts.page.step() {
+        Some(step) => welcome(facts, step),
+        None => settings(facts),
+    }
+}
+
+fn welcome(facts: &Facts, step: usize) -> Vec<Item> {
+    const MARGIN: f32 = 110.0;
+    let mut page = Builder { items: Vec::new(), left: MARGIN, width: WIDTH - 2.0 * MARGIN, top: 56.0, scrolls: false };
+    let mut next = "Next";
+    match facts.page {
+        Page::Hello => {
+            page.add(104.0, 18.0, Part::Logo, None);
+            page.title("Welcome to Flitbar", true);
+            page.text("Apps, files and projects, a few letters away.", 1, true);
+            page.top += 14.0;
+            page.text("Press these keys anywhere to open it. Click them to choose others.", 1, true);
+            page.hotkey(facts);
+        }
+        Page::ChooseLook => {
+            page.title("Choose your look", true);
+            page.text("You can change it at any time in the settings.", 1, true);
+            page.top += 14.0;
+            page.looks(facts.settings.look);
+            page.start(facts.settings.start);
+        }
+        Page::ChooseFiles => {
+            page.title("Find your files too?", true);
+            page.text(
+                "Flitbar remembers the names of your files, not what is in them.\nEverything stays on this PC.",
+                2,
+                true,
+            );
+            page.top += 6.0;
+            if facts.settings.files.enabled {
+                page.add(44.0, 12.0, status(facts), None);
+                page.scrolls = true;
+                page.drives(facts);
+                page.scrolls = false;
+            } else {
+                let choice = |icon, text: &str, detail: &str| Part::Choice {
+                    icon,
+                    text: text.into(),
+                    detail: detail.into(),
+                    selected: false,
+                };
+                let now = choice('\u{E945}', "Index now", "Uses the full speed of your PC for a moment");
+                page.add(68.0, 10.0, now, Some(Action::Index { quietly: false }));
+                let quietly = choice('\u{E708}', "Index in the background", "Takes longer, you will not notice it");
+                page.add(68.0, 10.0, quietly, Some(Action::Index { quietly: true }));
+                let later = choice('\u{E823}', "Not now", "You can switch it on later in the settings");
+                page.add(68.0, 10.0, later, Some(Action::Go(Page::Ready)));
+                next = "Skip";
+            }
+        }
+        _ => {
+            page.add(104.0, 18.0, Part::Logo, None);
+            page.title("You are ready", true);
+            let text = format!("Press {} and type the first letters of what you want.", facts.settings.hotkey);
+            page.text(&text, 1, true);
+            page.add(44.0, 12.0, status(facts), None);
+            let detail = "So it is there when you need it";
+            page.switch("Start with Windows", detail, facts.autostart, Action::Autostart(!facts.autostart));
+            page.text("Type \u{201C}settings\u{201D} in Flitbar to come back here.", 1, true);
+            next = "Open Flitbar";
+        }
+    }
+    let mut items = page;
+    let foot = HEIGHT - 64.0;
+    let button = |left, width| Area { left, top: foot, width, height: 38.0 };
+    let dots = Area { left: WIDTH / 2.0 - 60.0, top: foot, width: 120.0, height: 38.0 };
+    let part = Part::Dots { step, of: STEPS.len() };
+    items.items.push(Item { area: dots, part, action: None, scrolls: false });
+    if step > 0 {
+        items.at(button(32.0, 100.0), Part::Button { text: "Back".into(), main: false }, Action::Go(STEPS[step - 1]));
+    }
+    let action = STEPS.get(step + 1).map_or(Action::Finish, |&page| Action::Go(page));
+    items.at(button(WIDTH - 172.0, 140.0), Part::Button { text: next.into(), main: true }, action);
+    items.items
+}
+
+fn settings(facts: &Facts) -> Vec<Item> {
+    let mut tabs = Builder { items: Vec::new(), left: 14.0, width: SIDE - 28.0, top: 22.0, scrolls: false };
+    for (page, icon, text) in [
+        (Page::General, '\u{E713}', "General"),
+        (Page::Look, '\u{E790}', "Look"),
+        (Page::Files, '\u{E8B7}', "Files"),
+        (Page::About, '\u{E946}', "About"),
+    ] {
+        let part = Part::Tab { icon, text: text.into(), selected: page == facts.page };
+        tabs.add(40.0, 4.0, part, Some(Action::Go(page)));
+    }
+    let left = SIDE + 28.0;
+    let mut page = Builder { items: tabs.items, left, width: WIDTH - left - 32.0, top: 22.0, scrolls: true };
+    match facts.page {
+        Page::Look => {
+            page.title("Look", false);
+            page.looks(facts.settings.look);
+            page.start(facts.settings.start);
+            page.text("Light or dark follows the Windows setting.", 1, false);
+        }
+        Page::Files => files(&mut page, facts),
+        Page::About => {
+            page.title("Flitbar", false);
+            page.text(&format!("Version {}", env!("CARGO_PKG_VERSION")), 1, false);
+            page.text("Nothing you type or own leaves this PC, unless you start a web search.", 1, false);
+            page.top += 6.0;
+            let line = |text: &str, detail: &str, button: &str| Part::Line {
+                text: text.into(),
+                detail: detail.into(),
+                button: button.into(),
+            };
+            page.add(56.0, 8.0, line("Source code", "github.com/jx-grxf/flitbar", "Open"), Some(Action::OpenProject));
+            page.add(
+                56.0,
+                8.0,
+                line("Welcome", "Go through the first steps again", "Show"),
+                Some(Action::Go(Page::Hello)),
+            );
+        }
+        _ => {
+            page.title("General", false);
+            page.heading("Hotkey");
+            page.hotkey(facts);
+            page.heading("Start");
+            let detail = "So it is there when you need it";
+            page.switch("Start with Windows", detail, facts.autostart, Action::Autostart(!facts.autostart));
+            page.heading("For developers");
+            let editor =
+                facts.settings.editor.as_deref().unwrap_or("Projects open in VS Code. Set another editor here");
+            let part = Part::Line { text: "Settings file".into(), detail: editor.into(), button: "Edit".into() };
+            page.add(56.0, 8.0, part, Some(Action::OpenFile));
+        }
+    }
+    page.items
+}
+
+fn files(page: &mut Builder, facts: &Facts) {
+    let files = &facts.settings.files;
+    page.title("Files", false);
+    let action = if files.enabled { Action::NoFiles } else { Action::Index { quietly: false } };
+    page.switch("Search files", "Names only, and they stay on this PC", files.enabled, action);
+    if !files.enabled {
+        return;
+    }
+    page.add(44.0, 8.0, status(facts), Some(Action::Rebuild));
+    page.heading("Drives");
+    page.drives(facts);
+    page.heading("Left out");
+    page.text("Folders with these names or paths are never searched.", 1, false);
+    for entry in &files.exclude {
+        let part = Part::Line { text: entry.clone(), detail: String::new(), button: "Remove".into() };
+        page.add(42.0, 6.0, part, Some(Action::Include(entry.clone())));
+    }
+    page.top += 4.0;
+    let button = |text: &str| Part::Button { text: text.into(), main: false };
+    page.row(
+        38.0,
+        16.0,
+        vec![
+            (button("Leave out a folder\u{2026}"), Some(Action::AddFolder)),
+            (button("Back to the default list"), Some(Action::DefaultExclusions)),
+        ],
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts(page: Page) -> Facts {
+        let drive = |root: &str, removable, on, state| DriveLine {
+            id: root.into(),
+            root: root.into(),
+            label: String::new(),
+            removable,
+            on,
+            state,
+        };
+        let mut settings = Settings::default();
+        settings.files.enabled = true;
+        Facts {
+            page,
+            settings,
+            autostart: false,
+            capturing: false,
+            problem: Some("Another app uses these keys".into()),
+            drives: vec![
+                drive("C:\\", false, true, Some(State::Ready(445_861))),
+                drive("D:\\", true, false, None),
+                drive("E:\\", false, true, Some(State::Scanning(1000))),
+            ],
+        }
+    }
+
+    const PAGES: [Page; 8] = [
+        Page::Hello,
+        Page::ChooseLook,
+        Page::ChooseFiles,
+        Page::Ready,
+        Page::General,
+        Page::Look,
+        Page::Files,
+        Page::About,
+    ];
+
+    #[test]
+    fn nothing_overlaps_or_leaves_the_window_sideways() {
+        for enabled in [true, false] {
+            for page in PAGES {
+                let mut facts = facts(page);
+                facts.settings.files.enabled = enabled;
+                let items = items(&facts);
+                for (index, a) in items.iter().enumerate() {
+                    assert!(a.area.left >= 0.0 && a.area.left + a.area.width <= WIDTH, "{page:?} {a:?}");
+                    assert!(a.scrolls || a.area.top + a.area.height <= HEIGHT, "{page:?} {a:?}");
+                    for b in items[index + 1..].iter().filter(|b| a.scrolls == b.scrolls) {
+                        let apart = a.area.left + a.area.width <= b.area.left
+                            || b.area.left + b.area.width <= a.area.left
+                            || a.area.top + a.area.height <= b.area.top
+                            || b.area.top + b.area.height <= a.area.top;
+                        assert!(apart, "{page:?}: {a:?} and {b:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_welcome_can_be_walked_to_the_end() {
+        let mut page = Page::Hello;
+        for _ in 0..STEPS.len() - 1 {
+            let last = items(&facts(page)).pop().unwrap();
+            let Some(Action::Go(next)) = last.action else { panic!("{last:?}") };
+            page = next;
+        }
+        assert_eq!(items(&facts(page)).pop().unwrap().action, Some(Action::Finish));
+    }
+
+    #[test]
+    fn the_status_adds_up_all_drives() {
+        let mut facts = facts(Page::Files);
+        assert_eq!(status(&facts), Part::Status { text: "Indexing, 446,861 so far".into(), busy: true });
+        facts.drives.pop();
+        let text = "Up to date, 445,861 files and folders".into();
+        assert_eq!(status(&facts), Part::Status { text, busy: false });
+        assert_eq!([0, 999, 1000, 1_234_567].map(thousands), ["0", "999", "1,000", "1,234,567"]);
+    }
+}

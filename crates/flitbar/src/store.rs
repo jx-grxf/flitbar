@@ -13,12 +13,16 @@ const HEADER: &str = "\
 # look:   \"glass\", \"neutral\" or \"compact\"
 # start:  \"bar\" or \"recent\"
 # editor: path of the program that opens repositories, VS Code if left out
+# files:  exclude takes folder names like \"node_modules\" and full paths like 'D:\\Old'
 
 ";
 
+#[derive(Clone)]
 pub struct Store {
     pub settings: PathBuf,
     history: PathBuf,
+    /// Folder of the saved file indexes.
+    pub index: PathBuf,
 }
 
 impl Store {
@@ -27,6 +31,7 @@ impl Store {
         Some(Self {
             settings: folder("APPDATA")?.join("settings.toml"),
             history: folder("LOCALAPPDATA")?.join("history.json"),
+            index: folder("LOCALAPPDATA")?.join("index"),
         })
     }
 

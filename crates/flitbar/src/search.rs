@@ -2,8 +2,9 @@ use flitbar_core::history::History;
 use flitbar_core::matching::{Query, Scorer};
 use flitbar_core::settings::{Look, Start};
 use flitbar_core::{calc, convert};
+use flitbar_index::Hit;
 
-use crate::catalog::{Entry, Kind};
+use crate::catalog::{Entry, Kind, icon_key};
 use crate::ports;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,11 +12,12 @@ pub enum Command {
     Look(Look),
     Start(Start),
     Autostart(bool),
+    IndexAgain,
     Settings,
     Quit,
 }
 
-const COMMANDS: [(&str, Command); 9] = [
+const COMMANDS: [(&str, Command); 10] = [
     ("Look: Glass", Command::Look(Look::Glass)),
     ("Look: Neutral", Command::Look(Look::Neutral)),
     ("Look: Compact", Command::Look(Look::Compact)),
@@ -23,6 +25,7 @@ const COMMANDS: [(&str, Command); 9] = [
     ("Open with most used below the bar", Command::Start(Start::Recent)),
     ("Start with Windows: on", Command::Autostart(true)),
     ("Start with Windows: off", Command::Autostart(false)),
+    ("Index files again", Command::IndexAgain),
     ("Flitbar Settings", Command::Settings),
     ("Quit Flitbar", Command::Quit),
 ];
@@ -31,6 +34,7 @@ const COMMANDS: [(&str, Command); 9] = [
 pub enum Action {
     App(String),
     Repository(String),
+    File { path: String, folder: bool },
     Copy(String),
     EndProcess { port: u16, id: u32 },
     Web(String),
@@ -40,12 +44,14 @@ pub enum Action {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
-    /// The icon of the entry the row opens.
+    /// The icon of what the row opens.
     Shell,
     /// A character of Segoe Fluent Icons.
     Glyph(char),
 }
 
+/// Room kept for files when many apps match.
+const FILES_AT_LEAST: usize = 3;
 /// Matches scoring less than this share of the best one are left out.
 const WEAKEST_PERCENT: i32 = 65;
 
@@ -85,6 +91,9 @@ impl Row {
         match self.action {
             Action::Repository(_) if ctrl => "Open in terminal",
             Action::Repository(_) if shift => "Open folder",
+            Action::File { folder: true, .. } if ctrl => "Open in terminal",
+            Action::File { folder: false, .. } if ctrl => "Copy path",
+            Action::File { .. } if shift => "Show in Explorer",
             Action::App(_) if ctrl && shift => "Run as administrator",
             _ => self.hint,
         }
@@ -93,8 +102,16 @@ impl Row {
     /// The key under which a pick is remembered.
     pub fn id(&self) -> Option<&str> {
         match &self.action {
-            Action::App(target) | Action::Repository(target) => Some(target),
+            Action::App(target) | Action::Repository(target) | Action::File { path: target, .. } => Some(target),
             _ => None,
+        }
+    }
+
+    /// Under which name the icon is kept. Files of one type share theirs.
+    pub fn icon_key(&self) -> Option<String> {
+        match &self.action {
+            Action::File { path, folder } => Some(icon_key(path, *folder)),
+            _ => self.id().map(str::to_owned),
         }
     }
 }
@@ -102,6 +119,8 @@ impl Row {
 pub struct Search {
     pub entries: Vec<Entry>,
     pub history: History,
+    /// Files found for the current text.
+    pub files: Vec<Hit>,
     /// What Enter does with a repository.
     pub repository_hint: &'static str,
     scorer: Scorer,
@@ -109,7 +128,7 @@ pub struct Search {
 
 impl Search {
     pub fn new(history: History) -> Self {
-        Self { entries: Vec::new(), history, repository_hint: "Open", scorer: Scorer::default() }
+        Self { entries: Vec::new(), history, files: Vec::new(), repository_hint: "Open", scorer: Scorer::default() }
     }
 
     pub fn rows(&mut self, text: &str, start: Start, limit: usize, now: u64) -> Vec<Row> {
@@ -128,7 +147,11 @@ impl Search {
             let title = result.split_whitespace().collect::<Vec<_>>().join(" ");
             rows.push(Row::new(title, what, "Copy", CODE, Action::Copy(result)));
         }
-        rows.extend(self.matches(text, limit.saturating_sub(rows.len() + 1), now));
+        let files = self.file_rows(text, now);
+        let room = limit.saturating_sub(rows.len() + 1);
+        rows.extend(self.matches(text, room - files.len().min(FILES_AT_LEAST).min(room), now));
+        let room = limit.saturating_sub(rows.len() + 1);
+        rows.extend(files.into_iter().take(room));
         let web = format!("Search the web for \u{201C}{text}\u{201D}");
         rows.push(Row::new(web, "", "Open browser", GLOBE, Action::Web(text.to_owned())));
         rows.truncate(limit);
@@ -167,6 +190,26 @@ impl Search {
         rows.collect()
     }
 
+    fn file_rows(&self, text: &str, now: u64) -> Vec<Row> {
+        // Repositories have a row of their own.
+        let known = |path: &str| self.entries.iter().any(|entry| entry.target.eq_ignore_ascii_case(path));
+        let mut hits: Vec<(i32, &Hit)> = self
+            .files
+            .iter()
+            .filter(|hit| !known(&hit.path))
+            .map(|hit| (hit.score + self.history.bonus(text, &hit.path, now), hit))
+            .collect();
+        hits.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        let rows = hits.into_iter().map(|(_, hit)| {
+            let name = hit.path.rsplit('\\').next().unwrap_or(&hit.path);
+            let action = Action::File { path: hit.path.clone(), folder: hit.folder };
+            let mut row = Row::new(name.to_owned(), short_path(&hit.path), "Open", Icon::Shell, action);
+            row.positions = word_positions(name, text);
+            row
+        });
+        rows.collect()
+    }
+
     fn favourites(&self, now: u64) -> Vec<Row> {
         let ids = self.history.favourites(now);
         ids.iter()
@@ -187,7 +230,23 @@ impl Search {
     }
 }
 
-/// The folder that holds the repository, with the home folder as `~`.
+/// Which characters of a file name the words of the search are, sorted.
+fn word_positions(name: &str, text: &str) -> Vec<u32> {
+    let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
+    let name: Vec<char> = name.chars().map(lower).collect();
+    let mut positions = Vec::new();
+    for word in text.replace('*', " ").split_whitespace() {
+        let word: Vec<char> = word.chars().map(lower).collect();
+        if let Some(at) = name.windows(word.len()).position(|part| part == word) {
+            positions.extend((at..at + word.len()).map(|at| at as u32));
+        }
+    }
+    positions.sort_unstable();
+    positions.dedup();
+    positions
+}
+
+/// The folder something is in, with the home folder as `~`.
 fn short_path(path: &str) -> String {
     let parent = path.rsplit_once('\\').map_or(path, |(parent, _)| parent);
     let home = std::env::var("USERPROFILE").unwrap_or_default();
@@ -261,6 +320,33 @@ mod tests {
         let rows = search().rows("flitbar", Start::Bar, 8, 100);
         let hints = [(false, false), (true, false), (false, true)].map(|(ctrl, shift)| rows[0].hint_with(ctrl, shift));
         assert_eq!(hints, ["Open", "Open in terminal", "Open folder"]);
+    }
+
+    #[test]
+    fn files_come_after_apps_without_repeating_a_repository() {
+        let mut search = search();
+        let hit = |path: &str, score| Hit { path: path.into(), folder: false, score };
+        search.files =
+            vec![hit(r"C:\code\flitbar", 900), hit(r"C:\b\Flitbar 1.txt", 500), hit(r"C:\a\flitbar 2.txt", 480)];
+        let titles = |search: &mut Search| -> Vec<String> {
+            search
+                .rows("flitbar", Start::Bar, 8, 100)
+                .into_iter()
+                .map(|row| row.title)
+                .filter(|t| t.contains(".txt"))
+                .collect()
+        };
+        assert_eq!(titles(&mut search), ["Flitbar 1.txt", "flitbar 2.txt"]);
+        search.history.record("flitbar", r"C:\a\flitbar 2.txt", 100);
+        assert_eq!(titles(&mut search), ["flitbar 2.txt", "Flitbar 1.txt"]);
+        let rows = search.rows("flitbar", Start::Bar, 3, 100);
+        assert!(matches!(rows[2].action, Action::Web(_)));
+    }
+
+    #[test]
+    fn words_are_marked_in_file_names() {
+        assert_eq!(word_positions("Über Rechnung.pdf", "über *.PDF"), [0, 1, 2, 3, 13, 14, 15, 16]);
+        assert!(word_positions("a", "long word").is_empty());
     }
 
     #[test]

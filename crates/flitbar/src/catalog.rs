@@ -31,6 +31,16 @@ pub struct Entry {
     pub target: String,
 }
 
+impl Entry {
+    /// What the shell knows it as.
+    fn source(&self) -> String {
+        match self.kind {
+            Kind::App => format!(r"shell:AppsFolder\{}", self.target),
+            Kind::Repository => self.target.clone(),
+        }
+    }
+}
+
 /// Premultiplied BGRA, top row first.
 pub struct Pixels {
     pub width: u32,
@@ -41,6 +51,8 @@ pub struct Pixels {
 pub enum Loaded {
     Entries(Vec<Entry>),
     Icon(String, Pixels),
+    /// Results of the file search with this number.
+    Files(usize, Vec<flitbar_index::Hit>),
     /// Something the user started did not work.
     Failed(String),
 }
@@ -61,7 +73,7 @@ pub fn load(window: isize, message: u32, icon_size: i32, known_icons: Vec<String
         entries.extend(repositories());
         if send(Loaded::Entries(entries.clone())) {
             for entry in entries.into_iter().filter(|entry| !known_icons.contains(&entry.target)) {
-                if let Ok(pixels) = icon(&entry, icon_size)
+                if let Ok(pixels) = icon(&entry.source(), icon_size)
                     && !send(Loaded::Icon(entry.target, pixels))
                 {
                     break;
@@ -163,11 +175,38 @@ fn find_repositories(folder: &Path, depth: usize, found: &mut Vec<PathBuf>) {
     }
 }
 
-fn icon(entry: &Entry, size: i32) -> Result<Pixels> {
-    let path = match entry.kind {
-        Kind::App => format!(r"shell:AppsFolder\{}", entry.target),
-        Kind::Repository => entry.target.clone(),
-    };
+/// Under which name the icon of a file is kept. Programs have their own, other files share one per type.
+pub fn icon_key(path: &str, folder: bool) -> String {
+    let name = path.rsplit('\\').next().unwrap_or(path);
+    match name.rsplit_once('.') {
+        _ if folder => "folder".to_owned(),
+        Some((_, kind)) if ["exe", "lnk", "ico", "url"].contains(&kind.to_lowercase().as_str()) => path.to_owned(),
+        Some((_, kind)) => format!("*.{}", kind.to_lowercase()),
+        None => "*".to_owned(),
+    }
+}
+
+/// Loads the icons of files, given as key and path.
+pub fn load_icons(window: isize, message: u32, icon_size: i32, wanted: Vec<(String, String)>, sender: Sender<Loaded>) {
+    std::thread::spawn(move || {
+        // SAFETY: balanced by `CoUninitialize` below; every COM object is dropped before that.
+        if unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_err() {
+            return;
+        }
+        for (key, path) in wanted {
+            if let Ok(pixels) = icon(&path, icon_size)
+                && sender.send(Loaded::Icon(key, pixels)).is_ok()
+            {
+                // SAFETY: posting to a window that is gone fails without side effects.
+                let _ = unsafe { PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0)) };
+            }
+        }
+        // SAFETY: matches the successful `CoInitializeEx` above.
+        unsafe { CoUninitialize() };
+    });
+}
+
+fn icon(path: &str, size: i32) -> Result<Pixels> {
     // SAFETY: COM is initialised on this thread. The bitmap belongs to us and is deleted after copying.
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
@@ -230,6 +269,13 @@ fn copy_pixels(bitmap: HBITMAP) -> Option<Pixels> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_of_one_type_share_an_icon() {
+        let keys = [(r"C:\a.PDF", false), (r"C:\x.y\b", false), (r"C:\c.d", true), (r"C:\t.exe", false)];
+        let keys = keys.map(|(path, folder)| icon_key(path, folder));
+        assert_eq!(keys, ["*.pdf", "*", "folder", r"C:\t.exe"]);
+    }
 
     #[test]
     fn only_straight_alpha_is_multiplied() {
