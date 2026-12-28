@@ -44,7 +44,8 @@ use crate::store::Store;
 use crate::theme::{Metrics, Theme};
 use crate::tray::{self, Choice};
 use crate::{
-    autostart, blockers, card, clipboard, open, ports, project, selection, switcher, tools, update, windows_search,
+    autostart, blockers, card, clipboard, context_menu, open, ports, project, selection, switcher, tools, update,
+    windows_search,
 };
 
 pub const CLASS: PCWSTR = w!("FlitbarWindow");
@@ -57,6 +58,8 @@ const LOADED: u32 = WM_APP + 2;
 const TRAY: u32 = WM_APP + 6;
 /// Posted by the card and the settings to install the update that was found.
 pub const UPDATE: u32 = WM_APP + 7;
+/// Posted when the right click menu gave files.
+pub const GIVEN: u32 = WM_APP + 8;
 /// Comes with `SHOW` when someone started Flitbar again, usually by a click in the taskbar.
 pub const BY_CLICK: usize = 1;
 /// Posted when the settings on disk changed.
@@ -221,6 +224,8 @@ pub fn run(bench: Option<Bench>) -> Result<()> {
     app.scan();
     app.show_tray();
     if app.store.is_some() {
+        // Without it everything else still works.
+        let _ = context_menu::start(window);
         std::thread::spawn(update::clean_up);
     }
     if let Err(message) = app.register_hotkey() {
@@ -242,6 +247,7 @@ pub fn run(bench: Option<Bench>) -> Result<()> {
     message_loop();
     // Before the thread ends. The destructors of thread locals run when Windows already takes the process
     // apart, and Direct3D crashes there.
+    context_menu::stop();
     panel::discard();
     card::discard();
     drop(APP.take());
@@ -363,6 +369,7 @@ impl App {
             // The click took the focus and closed the window already. Like any taskbar button it only closes then.
             SHOW if wparam.0 == BY_CLICK && self.hidden.elapsed() < Duration::from_millis(400) => {}
             SHOW => self.show(),
+            GIVEN => self.take_given(),
             HIDE | WM_CLOSE => self.hide(),
             QUIT => self.command(Command::Quit),
             UPDATE => self.postpone_update(),
@@ -570,6 +577,7 @@ impl App {
     }
 
     fn show(&mut self) {
+        self.offer_menu();
         self.ask_selection();
         self.ask_windows();
         self.offer_update();
@@ -613,6 +621,7 @@ impl App {
             return;
         }
         self.visible = false;
+        self.menu_was_offered();
         self.selection_asked += 1;
         self.search.selection.clear();
         self.search.filter = None;
@@ -649,6 +658,17 @@ impl App {
                 let _ = unsafe { PostMessageW(Some(HWND(window as _)), LOADED, WPARAM(0), LPARAM(0)) };
             }
         });
+    }
+
+    /// Shows what can be done with the files from the right click menu.
+    fn take_given(&mut self) {
+        self.field.clear();
+        self.search.filter = None;
+        self.show();
+        // Explorer said what is selected, so it does not have to be asked.
+        self.selection_asked += 1;
+        self.search.selection = context_menu::take();
+        self.update();
     }
 
     /// Takes over which features are on.
@@ -720,6 +740,24 @@ impl App {
                 let _ = unsafe { PostMessageW(Some(HWND(window as _)), LOADED, WPARAM(0), LPARAM(0)) };
             }
         });
+    }
+
+    fn offer_menu(&mut self) {
+        self.search.offer_menu = self.store.is_some() && !self.settings.menu_offered && !context_menu::is_on();
+    }
+
+    /// Once is enough.
+    fn menu_was_offered(&mut self) {
+        let offer = |row: &Row| row.action == Action::Run(Command::ContextMenu(true));
+        if !self.search.offer_menu || self.search.selection.is_empty() || !self.rows.iter().any(offer) {
+            return;
+        }
+        self.settings.menu_offered = true;
+        self.search.offer_menu = false;
+        if let Some(store) = &self.store {
+            let _ = store.save_settings(&self.settings);
+            self.settings_seen = store.settings_changed();
+        }
     }
 
     /// The search shows a newer version until someone has had enough of it.
@@ -930,6 +968,7 @@ impl App {
         }
         self.settings = settings;
         speak(self.settings.language);
+        context_menu::follow_language();
         self.search.repository_hint = open::repository_hint(self.settings.editor.as_deref());
         self.use_features();
         self.metrics = Metrics::new(self.settings.look, self.settings.has_filters());
@@ -1527,6 +1566,16 @@ impl App {
                 files.rebuild();
                 self.field.clear();
                 return self.note(tr("Reading your drives again. You can go on searching"));
+            }
+            Command::ContextMenu(on) => {
+                let message = match context_menu::set(self.window, on) {
+                    Ok(()) if on => tr("Right click a file, then \u{201C}With Flitbar\u{201D}").to_owned(),
+                    Ok(()) => tr("Flitbar is no longer in the right click menu").to_owned(),
+                    Err(error) => fill("Right click menu: {}", &[&error]),
+                };
+                self.field.clear();
+                self.offer_menu();
+                return self.note(&message);
             }
             Command::Autostart(on) => {
                 let message = match autostart::set(on) {

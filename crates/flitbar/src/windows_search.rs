@@ -231,7 +231,7 @@ fn number(key: PCWSTR, name: PCWSTR) -> Option<u32> {
     result.is_ok().then_some(value)
 }
 
-fn text(key: PCWSTR, name: PCWSTR) -> Option<(String, REG_VALUE_TYPE)> {
+pub fn text(key: PCWSTR, name: PCWSTR) -> Option<(String, REG_VALUE_TYPE)> {
     let (mut value, mut kind) = ([0u16; 256], REG_VALUE_TYPE::default());
     let mut size = size_of_val(&value) as u32;
     let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
@@ -247,7 +247,7 @@ fn set_number(key: PCWSTR, name: PCWSTR, value: u32) -> Outcome {
     check(unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key, name, REG_DWORD.0, Some((&raw const value).cast()), 4) })
 }
 
-fn set_text(key: PCWSTR, name: PCWSTR, value: &str, kind: REG_VALUE_TYPE) -> Outcome {
+pub fn set_text(key: PCWSTR, name: PCWSTR, value: &str, kind: REG_VALUE_TYPE) -> Outcome {
     let value: Vec<u16> = value.encode_utf16().chain([0]).collect();
     let size = size_of_val(value.as_slice()) as u32;
     // SAFETY: `size` is the length of `value` in bytes, including the final zero.
@@ -259,7 +259,7 @@ fn delete(key: PCWSTR, name: PCWSTR) -> Outcome {
     gone(unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key, name) })
 }
 
-fn forget(saved: PCWSTR) -> Outcome {
+pub fn forget(saved: PCWSTR) -> Outcome {
     // SAFETY: only constant strings are passed.
     gone(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, saved) })
 }

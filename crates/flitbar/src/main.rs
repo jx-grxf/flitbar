@@ -8,6 +8,7 @@ mod canvas;
 mod card;
 mod catalog;
 mod clipboard;
+mod context_menu;
 mod files;
 mod images;
 mod open;
@@ -49,7 +50,8 @@ Without options Flitbar starts in the background, or opens if it already runs.
 Options:
       --bench    Measure speed and memory. Opens the window 30 times, takes about 20 seconds
       --quit     End the running Flitbar
-      --restore  Give the taskbar button and Win+S back to the Windows search
+      --restore  Give the taskbar button and Win+S back to the Windows search, and leave the
+                 right click menu
   -h, --help     Print help
   -V, --version  Print version";
 
@@ -62,7 +64,8 @@ fn main() -> ExitCode {
     // SAFETY: called before the first window exists.
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let result = match option.as_deref() {
-        None => launch(),
+        // Windows starts Flitbar with the second one for the right click menu.
+        None | Some("-Embedding") => launch(),
         Some("--bench") => bench::bench(),
         Some("--quit") => quit(),
         // Not in the help, see `tools::run`.
@@ -73,7 +76,7 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         },
-        Some("--restore") => match windows_search::restore() {
+        Some("--restore") => match windows_search::restore().and(context_menu::remove()) {
             Ok(()) => Ok(()),
             Err(error) => {
                 eprintln!("{error}");
