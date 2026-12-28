@@ -1,0 +1,8 @@
+//! Everything Flitbar decides without asking Windows.
+
+pub mod calc;
+pub mod convert;
+pub mod field;
+pub mod history;
+pub mod matching;
+pub mod settings;
