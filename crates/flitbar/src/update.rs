@@ -102,7 +102,7 @@ pub fn clean_up() {
     }
 }
 
-fn sha256(bytes: &[u8]) -> String {
+pub fn sha256(bytes: &[u8]) -> String {
     let mut hash = [0u8; 32];
     // SAFETY: a constant handle, and SHA-256 fills exactly 32 bytes.
     let status = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut hash) };

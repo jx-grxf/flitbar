@@ -17,13 +17,24 @@ pub enum Tool {
     Shelf,
     Zip,
     CopyPath,
+    /// Who uses the file, so it cannot be deleted or renamed.
+    Blockers,
 }
 
 const IMAGES: [&str; 11] = ["jpg", "jpeg", "png", "heic", "heif", "webp", "avif", "bmp", "gif", "tif", "tiff"];
 const ARCHIVES: [&str; 6] = ["zip", "7z", "rar", "tar", "gz", "tgz"];
 
-const ALL: [Tool; 8] =
-    [Tool::Smaller, Tool::Jpeg, Tool::Png, Tool::Pdf, Tool::Extract, Tool::Shelf, Tool::Zip, Tool::CopyPath];
+const ALL: [Tool; 9] = [
+    Tool::Smaller,
+    Tool::Jpeg,
+    Tool::Png,
+    Tool::Pdf,
+    Tool::Extract,
+    Tool::Shelf,
+    Tool::Zip,
+    Tool::CopyPath,
+    Tool::Blockers,
+];
 
 /// A job as text, for the process that does it. Windows allows no line breaks in paths.
 pub fn write_job(tool: Tool, items: &[Item]) -> String {
@@ -54,6 +65,7 @@ impl Tool {
             Self::Shelf => "Put on shelf",
             Self::Zip => "Compress to ZIP",
             Self::CopyPath => "Copy path",
+            Self::Blockers => "Who uses this?",
         }
     }
 
@@ -68,6 +80,7 @@ impl Tool {
             Self::Shelf => "in ablage legen merken",
             Self::Zip => "zippen komprimieren archiv",
             Self::CopyPath => "pfad kopieren",
+            Self::Blockers => "wer blockiert benutzt gesperrt locked blocked löschen",
         }
     }
 
@@ -79,6 +92,7 @@ impl Tool {
             Self::Pdf => "One page per picture",
             Self::Extract => "Into a new folder",
             Self::Shelf => "To drag it out elsewhere",
+            Self::Blockers => "If it cannot be deleted or renamed",
             Self::Zip | Self::CopyPath => "",
         }
     }
@@ -105,6 +119,10 @@ pub fn fitting(items: &[Item]) -> Vec<Tool> {
         tools.push(Tool::Extract);
     }
     tools.extend([Tool::Shelf, Tool::Zip, Tool::CopyPath]);
+    // Windows can only answer this for files.
+    if items.iter().all(|item| !item.folder) {
+        tools.push(Tool::Blockers);
+    }
     tools
 }
 
@@ -236,11 +254,11 @@ mod tests {
     #[test]
     fn only_tools_that_fit_all_items_are_offered() {
         use Tool::*;
-        assert_eq!(fitting(&items(&[r"C:\a.HEIC"])), [Smaller, Jpeg, Png, Pdf, Shelf, Zip, CopyPath]);
-        assert_eq!(fitting(&items(&[r"C:\a.jpg", r"C:\b.JPEG"])), [Smaller, Png, Pdf, Shelf, Zip, CopyPath]);
-        assert_eq!(fitting(&items(&[r"C:\a.jpg", r"C:\b.txt"])), [Shelf, Zip, CopyPath]);
+        assert_eq!(fitting(&items(&[r"C:\a.HEIC"])), [Smaller, Jpeg, Png, Pdf, Shelf, Zip, CopyPath, Blockers]);
+        assert_eq!(fitting(&items(&[r"C:\a.jpg", r"C:\b.JPEG"])), [Smaller, Png, Pdf, Shelf, Zip, CopyPath, Blockers]);
+        assert_eq!(fitting(&items(&[r"C:\a.jpg", r"C:\b.txt"])), [Shelf, Zip, CopyPath, Blockers]);
         assert_eq!(fitting(&items(&[r"C:\a.jpg", r"C:\dir"])), [Shelf, Zip, CopyPath]);
-        assert_eq!(fitting(&items(&[r"C:\a.7z"])), [Extract, Shelf, Zip, CopyPath]);
+        assert_eq!(fitting(&items(&[r"C:\a.7z"])), [Extract, Shelf, Zip, CopyPath, Blockers]);
         assert!(fitting(&[]).is_empty());
     }
 

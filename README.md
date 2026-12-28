@@ -12,7 +12,7 @@ A launcher and file search for Windows 11, native and written in Rust.
 ![Rust](https://img.shields.io/badge/Rust-2024-ff7a45)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Why](#why) · [Install](#install) · [Goals](#goals) · [Roadmap](#roadmap) · [Build](#build)
+[Why](#why) · [Install](#install) · [Features](#features) · [Goals](#goals) · [Roadmap](#roadmap) · [Build](#build)
 
 </div>
 
@@ -49,6 +49,14 @@ Once a day Flitbar asks GitHub whether there is a newer version. It never instal
 <div align="center">
 <img src="assets/about.png" alt="The About page with the version, the update channel and links" width="620">
 </div>
+
+## Features
+
+<div align="center">
+<img src="assets/features.png" alt="The features page: a small Flitbar shows each feature, with a switch for every one below" width="620">
+</div>
+
+The settings show everything Flitbar can do, act it out, and let you switch off what you do not need. Type `what flitbar can do` to get there.
 
 ## Goals
 
@@ -87,20 +95,25 @@ Measured with `flitbar --bench` on a Ryzen 5 5600G and an RTX 2060 at 144 Hz wit
 - [x] File names of all built-in drives, kept current while you work
 - [x] Drives and folders you can switch off or leave out
 - [ ] USB sticks and external disks (built, not tested with a real one yet)
-- [ ] Take the place of the Windows search icon and <kbd>Win</kbd>+<kbd>S</kbd>, optional and reversible
+- [x] Preview of pictures, PDFs, text and folders with <kbd>→</kbd>
+- [x] See which program uses a file that cannot be deleted, and close it
 
 **0.3: for developers**
 
 - [x] Find git repositories and open them in VS Code, with <kbd>Shift</kbd>+<kbd>Enter</kbd> in Explorer or with <kbd>Ctrl</kbd>+<kbd>Enter</kbd> in a terminal
 - [x] See which process holds a port with `:3000`, and end it
 - [x] `b64`, `json`, `hex` and `ts` convert in place
-- [ ] UUIDs and hashes
+- [x] `uuid`, `sha256`, `url` and colours such as `#ff8a45`
+- [x] Branch, changes and unpushed commits of a repository, and `run flitbar` starts the project
 
 **0.4: yours**
 
 - [ ] Plugins in any language
 - [ ] Themes
-- [ ] Clipboard history
+- [x] Clipboard history with `clip`, off until you switch it on, never written to the disk
+- [x] Go to an open window, or put it on one half of the screen
+- [x] A switch for every feature, and a showcase of what it does
+- [ ] German interface
 
 ## Build
 

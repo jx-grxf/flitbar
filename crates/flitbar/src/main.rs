@@ -3,18 +3,23 @@
 
 mod autostart;
 mod bench;
+mod blockers;
 mod canvas;
 mod card;
 mod catalog;
+mod clipboard;
 mod files;
 mod images;
 mod open;
 mod panel;
 mod ports;
+mod preview;
+mod project;
 mod render;
 mod search;
 mod selection;
 mod store;
+mod switcher;
 mod system;
 mod theme;
 mod tools;

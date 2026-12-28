@@ -23,6 +23,13 @@ pub fn convert(query: &str) -> Vec<(&'static str, String)> {
             }
             results
         }
+        "url" => {
+            let mut results = vec![("URL text", encode_url(text))];
+            if let Some(decoded) = decode_url(text).filter(|decoded| decoded != text) {
+                results.insert(0, ("Decoded URL text", decoded));
+            }
+            results
+        }
         "hex" => text
             .parse::<u64>()
             .map(|n| vec![("Hexadecimal", format!("0x{n:X}")), ("Binary", format!("0b{n:b}"))])
@@ -34,6 +41,34 @@ pub fn convert(query: &str) -> Vec<(&'static str, String)> {
             .unwrap_or_default(),
         _ => Vec::new(),
     }
+}
+
+/// Escapes everything that has a meaning in an address.
+pub fn encode_url(text: &str) -> String {
+    let mut escaped = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => escaped.push(byte as char),
+            _ => escaped.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    escaped
+}
+
+fn decode_url(text: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        rest = after;
+        if byte == b'%' {
+            let digits = std::str::from_utf8(rest.get(..2)?).ok()?;
+            bytes.push(u8::from_str_radix(digits, 16).ok()?);
+            rest = &rest[2..];
+        } else {
+            bytes.push(byte);
+        }
+    }
+    String::from_utf8(bytes).ok().filter(|text| !text.contains(char::is_control))
 }
 
 fn encode_base64(bytes: &[u8]) -> String {
@@ -122,6 +157,13 @@ mod tests {
     fn numbers_change_their_base() {
         assert_eq!(first("hex 255"), Some("0xFF".into()));
         assert_eq!(first("0xff"), Some("255".into()));
+    }
+
+    #[test]
+    fn addresses_go_both_ways() {
+        assert_eq!(first("url a b&ü"), Some("a%20b%26%C3%BC".into()));
+        assert_eq!(first("url a%20b%26%C3%BC"), Some("a b&ü".into()));
+        assert_eq!(first("url 100%"), Some("100%25".into()));
     }
 
     #[test]

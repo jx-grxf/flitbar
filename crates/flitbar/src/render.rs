@@ -6,13 +6,14 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, ID2D1Bitmap1,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_HIT_TEST_METRICS, DWRITE_TEXT_RANGE, IDWriteTextFormat,
-    IDWriteTextLayout,
+    DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_HIT_TEST_METRICS, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_TEXT_RANGE, DWRITE_WORD_WRAPPING_NO_WRAP, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::core::{Result, w};
 
 use crate::canvas::{Canvas, width};
 use crate::catalog::Pixels;
+use crate::preview::{Content, Preview};
 use crate::search::{Action, Icon, Row};
 use crate::theme::{Metrics, Theme};
 
@@ -37,6 +38,8 @@ pub struct View<'a> {
     pub metrics: &'a Metrics,
     pub theme: &'a Theme,
     pub icons: &'a HashMap<String, Pixels>,
+    /// Below the only row, which is its file.
+    pub preview: Option<&'a Preview>,
 }
 
 struct Formats {
@@ -44,12 +47,15 @@ struct Formats {
     title: IDWriteTextFormat,
     detail: IDWriteTextFormat,
     glyph: IDWriteTextFormat,
+    code: IDWriteTextFormat,
 }
 
 pub struct Renderer {
     canvas: Canvas,
     formats: Formats,
     bitmaps: HashMap<String, ID2D1Bitmap1>,
+    /// The picture of the preview with this number.
+    picture: Option<(u64, ID2D1Bitmap1)>,
 }
 
 impl Renderer {
@@ -62,16 +68,17 @@ impl Renderer {
             title: canvas.format("Segoe UI Variable Text", metrics.title_size)?,
             detail: canvas.format("Segoe UI Variable Text", metrics.detail_size)?,
             glyph: canvas.format("Segoe Fluent Icons", metrics.icon * 0.62)?,
+            code: canvas.format("Cascadia Mono", metrics.detail_size)?,
         };
         canvas.center(&formats.glyph)?;
         canvas.trim(&formats.title)?;
         canvas.trim(&formats.detail)?;
-        Ok(Self { canvas, formats, bitmaps: HashMap::new() })
+        Ok(Self { canvas, formats, bitmaps: HashMap::new(), picture: None })
     }
 
     pub fn draw(&mut self, view: &View) -> Result<()> {
         self.canvas.begin(view.theme);
-        let drawn = self.draw_bar(view).and_then(|()| self.draw_rows(view));
+        let drawn = self.draw_bar(view).and_then(|()| self.draw_rows(view)).and_then(|()| self.draw_preview(view));
         self.canvas.end()?;
         drawn
     }
@@ -145,9 +152,18 @@ impl Renderer {
             let color = if selected && !view.hint.is_empty() { theme.accent } else { theme.muted };
             self.canvas.text_at(&side, right - side_width, top, color);
 
-            // Files often share a name, so the folder stays next to what Enter does.
+            // Files often share a name, so the folder stays next to what Enter does. The same goes for what
+            // is known about a project.
             let mut side_width = side_width;
-            if selected && matches!(row.action, Action::File { .. }) {
+            let known = matches!(
+                row.action,
+                Action::File { .. }
+                    | Action::Repository(_)
+                    | Action::Start { .. }
+                    | Action::Enable(_)
+                    | Action::Paste(_)
+            );
+            if selected && known {
                 let folder = self.canvas.layout(&row.detail, &self.formats.detail, 220.0, metrics.row)?;
                 side_width += width(&folder)? + 16.0;
                 self.canvas.text_at(&folder, right - side_width, top, theme.muted);
@@ -165,11 +181,69 @@ impl Renderer {
         Ok(())
     }
 
+    fn draw_preview(&mut self, view: &View) -> Result<()> {
+        let Some(preview) = view.preview else {
+            self.picture = None;
+            return Ok(());
+        };
+        let Some(content) = &preview.content else { return Ok(()) };
+        let (metrics, theme) = (view.metrics, view.theme);
+        let left = MARGIN + 10.0;
+        let top = metrics.bar + crate::theme::FOOT / 2.0 + metrics.row + 6.0;
+        let (width, height) = (metrics.width - 2.0 * left, metrics.height(metrics.rows) - top - left);
+        let shown = preview.shown.value;
+        self.canvas.fade(shown);
+        match content {
+            Content::Picture(pixels) => {
+                if self.picture.as_ref().is_none_or(|(number, _)| *number != preview.number) {
+                    self.picture = Some((preview.number, self.canvas.upload(pixels)?));
+                }
+                let Some((_, bitmap)) = &self.picture else { return Ok(()) };
+                let (wide, high) = (pixels.width as f32, pixels.height as f32);
+                // It grows the last bit into its place.
+                // Small pictures keep their size.
+                let scale = (width / wide).min(height / high).min(1.0) * (0.96 + 0.04 * shown);
+                let (wide, high) = (wide * scale, high * scale);
+                let (x, y) = (left + (width - wide) / 2.0, top + (height - high) / 2.0);
+                let area = D2D_RECT_F { left: x, top: y, right: x + wide, bottom: y + high };
+                let mode = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
+                // SAFETY: see `draw`.
+                unsafe { self.canvas.context.DrawBitmap(bitmap, Some(&area), shown, mode, None, None) };
+            }
+            Content::Text(text) => {
+                self.canvas.fill(left, top, left + width, top + height, 8.0, theme.line);
+                let layout = self.canvas.layout(text, &self.formats.code, width - 28.0, height - 20.0)?;
+                let clip = D2D_RECT_F { left, top: top + 8.0, right: left + width - 8.0, bottom: top + height - 8.0 };
+                // SAFETY: see `draw`. The clip is popped right below.
+                unsafe {
+                    layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+                    layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                    self.canvas.context.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    self.canvas.text_at(&layout, left + 14.0, top + 10.0, theme.text);
+                    self.canvas.context.PopAxisAlignedClip();
+                }
+            }
+            Content::Nothing(why) => {
+                let layout = self.canvas.layout(why, &self.formats.title, width, height)?;
+                let end = crate::canvas::width(&layout)?;
+                self.canvas.text_at(&layout, left + (width - end) / 2.0, top, theme.muted);
+            }
+        }
+        self.canvas.fade(1.0);
+        Ok(())
+    }
+
     fn draw_icon(&mut self, view: &View, row: &Row, left: f32, top: f32, selected: bool) -> Result<()> {
         let size = view.metrics.icon;
         let area = D2D_RECT_F { left, top, right: left + size, bottom: top + size };
         let glyph = match row.icon {
             Icon::Glyph(glyph) => glyph,
+            Icon::Swatch(rgb) => {
+                let inset = size * 0.12;
+                let (right, bottom) = (left + size - inset, top + size - inset);
+                self.canvas.fill(left + inset, top + inset, right, bottom, size * 0.2, crate::theme::rgba(rgb, 1.0));
+                return Ok(());
+            }
             Icon::Shell => {
                 let Some((id, pixels)) = row.icon_key().and_then(|id| view.icons.get(&id).map(|pixels| (id, pixels)))
                 else {
