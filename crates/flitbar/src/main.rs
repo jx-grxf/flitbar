@@ -1,6 +1,7 @@
 // No console window when Flitbar starts from the Start menu.
 #![windows_subsystem = "windows"]
 
+mod autostart;
 mod bench;
 mod catalog;
 mod open;
@@ -13,12 +14,12 @@ mod window;
 
 use std::process::ExitCode;
 
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, LPARAM, WPARAM};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, FindWindowW, MB_ICONERROR, MessageBoxW, PostMessageW,
+    ASFW_ANY, AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, MB_ICONERROR, MessageBoxW, PostMessageW,
 };
 use windows::core::{HSTRING, w};
 
@@ -31,6 +32,7 @@ Without options Flitbar starts in the background, or opens if it already runs.
 
 Options:
       --bench    Measure speed and memory. Opens the window 30 times, takes about 20 seconds
+      --quit     End the running Flitbar
   -h, --help     Print help
   -V, --version  Print version";
 
@@ -45,6 +47,7 @@ fn main() -> ExitCode {
     let result = match option.as_deref() {
         None => launch(),
         Some("--bench") => bench::bench(),
+        Some("--quit") => quit(),
         Some("-h" | "--help") => {
             println!("{HELP}");
             Ok(())
@@ -63,6 +66,23 @@ fn main() -> ExitCode {
     // SAFETY: both strings live through the call.
     unsafe { MessageBoxW(None, &text, w!("Flitbar"), MB_ICONERROR) };
     ExitCode::FAILURE
+}
+
+/// Waits until the running Flitbar is gone, so its file can be replaced.
+fn quit() -> windows::core::Result<()> {
+    // SAFETY: `id` is valid for the call and the process handle is closed once.
+    unsafe {
+        let Ok(window) = FindWindowW(window::CLASS, None) else { return Ok(()) };
+        let mut id = 0;
+        GetWindowThreadProcessId(window, Some(&mut id));
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, false, id)?;
+        let posted = PostMessageW(Some(window), window::QUIT, WPARAM(0), LPARAM(0));
+        if posted.is_ok() {
+            WaitForSingleObject(process, 5000);
+        }
+        let _ = CloseHandle(process);
+        posted
+    }
 }
 
 /// One Flitbar per session: a second start opens the window of the first.

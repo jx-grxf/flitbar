@@ -10,16 +10,19 @@ use crate::ports;
 pub enum Command {
     Look(Look),
     Start(Start),
+    Autostart(bool),
     Settings,
     Quit,
 }
 
-const COMMANDS: [(&str, Command); 7] = [
+const COMMANDS: [(&str, Command); 9] = [
     ("Look: Glass", Command::Look(Look::Glass)),
     ("Look: Neutral", Command::Look(Look::Neutral)),
     ("Look: Compact", Command::Look(Look::Compact)),
     ("Open with just the search bar", Command::Start(Start::Bar)),
     ("Open with most used below the bar", Command::Start(Start::Recent)),
+    ("Start with Windows: on", Command::Autostart(true)),
+    ("Start with Windows: off", Command::Autostart(false)),
     ("Flitbar Settings", Command::Settings),
     ("Quit Flitbar", Command::Quit),
 ];
