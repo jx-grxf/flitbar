@@ -60,6 +60,7 @@ Measured with `flitbar --bench` on a Ryzen 5 5600G and an RTX 2060 at 144 Hz wit
 - [x] Installer without administrator rights, start with Windows
 - [x] A welcome for the first start, a settings window and an icon next to the clock
 - [x] Tools for the files selected in Explorer: smaller pictures, JPG, PNG, PDF, ZIP, extract, copy path
+- [x] Windows settings such as Bluetooth or sound, dark mode, lock, restart and shut down
 - [x] Takes the place of the Windows search in the taskbar and on <kbd>Win</kbd>+<kbd>S</kbd>, and gives it back when you switch it off or uninstall
 - [x] Smooth motion that follows the animation switch of Windows
 - [ ] Updates from inside Flitbar
