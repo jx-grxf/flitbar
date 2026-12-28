@@ -31,3 +31,20 @@ jobs:
           # Flitbar has no console, so only a pipe makes PowerShell wait for it.
           $version = ./target/release/flitbar.exe --version | Out-String
           if ($version -notmatch '^flitbar \d') { throw "unexpected output: $version" }
+      - run: choco install innosetup --version 6.7.3 --yes --no-progress
+      - name: Installer installs, starts and uninstalls
+        run: |
+          ./packaging/build.ps1
+          $silent = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          $setup = (Get-ChildItem target\installer\*-setup.exe).FullName
+          Start-Process $setup -ArgumentList $silent -Wait
+          $folder = "$env:LOCALAPPDATA\Programs\Flitbar"
+          Start-Sleep 3
+          if (-not (Get-Process flitbar -ErrorAction SilentlyContinue)) { throw 'Flitbar does not run after installing' }
+          Start-Process "$folder\unins000.exe" -ArgumentList $silent -Wait
+          Start-Sleep 5
+          if (Test-Path "$folder\flitbar.exe") { throw 'Flitbar is still there after uninstalling' }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flitbar-installer
+          path: target/installer/

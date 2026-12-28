@@ -35,7 +35,7 @@ Flitbar takes the Spotlight idea and builds it directly on Windows: Win32 for th
 |---|---|---|
 | Hotkey to visible window | under 16 ms | 13.2 ms median, 17.9 ms p95 |
 | Results after a keystroke | under 10 ms | 1.5 ms median, 2.2 ms p95 |
-| Private memory | under 50 MB | 65 MB, not there yet |
+| Private memory | under 50 MB | 62 MB, not there yet |
 | CPU while hidden | 0 % | about 0.3 % of one core over 5 s |
 | Telemetry | none | none |
 
@@ -50,7 +50,8 @@ Measured with `flitbar --bench` on a Ryzen 5 5600G and an RTX 2060 at 144 Hz, wi
 - [x] Ranking that learns what you open
 - [x] Calculator
 - [x] Three looks: glass, neutral and compact
-- [ ] Installer, start with Windows and updates
+- [x] Installer without administrator rights, start with Windows
+- [ ] Updates from inside Flitbar
 - [ ] Screen reader support
 
 **0.2: files**
@@ -82,7 +83,7 @@ cd flitbar
 cargo run --release
 ```
 
-Flitbar then waits in the background for <kbd>Alt</kbd>+<kbd>Space</kbd>. Type `settings` to change the hotkey and the look, or `quit` to end it.
+Flitbar then waits in the background for <kbd>Alt</kbd>+<kbd>Space</kbd>. Type `settings` to change the hotkey and the look, or `quit` to end it. `packaging\build.ps1` builds the installer, it needs [Inno Setup 6](https://jrsoftware.org/isinfo.php).
 
 Ideas and bug reports are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
