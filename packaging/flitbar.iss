@@ -3,6 +3,9 @@
   #error Pass the version with /DVersion=x.y.z
 #endif
 
+; Windows only knows numbers here, so `-beta.1` goes.
+#define Numbers Pos("-", Version) > 0 ? Copy(Version, 1, Pos("-", Version) - 1) : Version
+
 [Setup]
 ; Identifies Flitbar for updates and uninstalling. Never change it.
 AppId={{6E0B0C5B-6C0E-4F0B-9E57-3D2B8A4C71F5}
@@ -11,7 +14,7 @@ AppVersion={#Version}
 AppPublisher=Johannes Grof
 AppPublisherURL=https://github.com/jx-grxf/flitbar
 AppSupportURL=https://github.com/jx-grxf/flitbar/issues
-VersionInfoVersion={#Version}
+VersionInfoVersion={#Numbers}
 PrivilegesRequired=lowest
 DefaultDirName={autopf}\Flitbar
 DisableDirPage=yes

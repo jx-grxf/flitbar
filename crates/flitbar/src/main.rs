@@ -19,6 +19,7 @@ mod system;
 mod theme;
 mod tools;
 mod tray;
+mod update;
 mod window;
 mod windows_search;
 

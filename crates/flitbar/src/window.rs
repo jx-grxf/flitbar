@@ -7,6 +7,7 @@ use flitbar_core::field::{Move, TextField};
 use flitbar_core::motion::Motion;
 use flitbar_core::settings::{Hotkey, Settings};
 use flitbar_core::tools::{Tool, describe};
+use flitbar_core::updates::Status;
 use flitbar_index::{FileQuery, Speed};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -35,7 +36,7 @@ use crate::search::{Action, Command, Row, Search};
 use crate::store::Store;
 use crate::theme::{Metrics, Theme};
 use crate::tray::{self, Choice};
-use crate::{autostart, card, open, ports, selection, tools, windows_search};
+use crate::{autostart, card, open, ports, selection, tools, update, windows_search};
 
 pub const CLASS: PCWSTR = w!("FlitbarWindow");
 /// Posted by a second start of Flitbar.
@@ -45,6 +46,8 @@ pub const HIDE: u32 = WM_APP + 1;
 pub const QUIT: u32 = WM_APP + 4;
 const LOADED: u32 = WM_APP + 2;
 const TRAY: u32 = WM_APP + 6;
+/// Posted by the card and the settings to install the update that was found.
+pub const UPDATE: u32 = WM_APP + 7;
 /// Comes with `SHOW` when someone started Flitbar again, usually by a click in the taskbar.
 pub const BY_CLICK: usize = 1;
 /// Posted when the settings on disk changed.
@@ -182,6 +185,9 @@ pub fn run(bench: Option<Bench>) -> Result<()> {
     app.prepare();
     app.scan();
     app.show_tray();
+    if app.store.is_some() {
+        std::thread::spawn(update::clean_up);
+    }
     if let Err(message) = app.register_hotkey() {
         notice = Some(message);
     }
@@ -324,6 +330,7 @@ impl App {
             SHOW => self.show(),
             HIDE | WM_CLOSE => self.hide(),
             QUIT => self.command(Command::Quit),
+            UPDATE => self.update_flitbar(),
             TRAY if [NIN_SELECT, NIN_KEYSELECT].contains(&(lparam.0 as u32 & 0xFFFF)) => self.show(),
             _ if message == self.taskbar_created => {
                 self.show_tray();
@@ -516,6 +523,7 @@ impl App {
         if let Some(files) = &self.files {
             files.shown();
         }
+        self.look_for_update();
         if self.scanned.elapsed() > RESCAN_AFTER {
             self.scan();
         }
@@ -552,6 +560,33 @@ impl App {
                 let _ = unsafe { PostMessageW(Some(HWND(window as _)), LOADED, WPARAM(0), LPARAM(0)) };
             }
         });
+    }
+
+    /// At most once a day, and only when someone uses Flitbar.
+    fn look_for_update(&self) {
+        let Some(store) = self.store.as_ref().filter(|_| self.settings.updates.daily) else { return };
+        if !store.update_due() {
+            return;
+        }
+        let channel = self.settings.updates.channel.unwrap_or(update::version().channel());
+        let (sender, window) = (self.loaded.0.clone(), self.window.0 as isize);
+        std::thread::spawn(move || {
+            if let Some(release) = update::check(channel)
+                && sender.send(Loaded::Update(release)).is_ok()
+            {
+                // SAFETY: posting to a window that is gone fails without side effects.
+                let _ = unsafe { PostMessageW(Some(HWND(window as _)), LOADED, WPARAM(0), LPARAM(0)) };
+            }
+        });
+    }
+
+    fn update_flitbar(&mut self) {
+        let Status::Ready(release) = update::status() else { return };
+        let title = format!("Getting Flitbar {}", release.version);
+        if let Err(error) = card::work(self.settings.look, title, 100, move |step| update::install(&release, step)) {
+            self.show();
+            self.note(&error.message());
+        }
     }
 
     fn start_files(&mut self) {
@@ -638,6 +673,10 @@ impl App {
                         self.search.selection = items;
                         redraw = true;
                     }
+                }
+                Loaded::Update(release) => {
+                    let title = format!("Flitbar {} is here", release.version);
+                    let _ = card::offer(self.settings.look, title, self.window, UPDATE);
                 }
                 Loaded::Failed(message) => {
                     self.show();

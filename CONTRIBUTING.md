@@ -16,6 +16,7 @@ CI runs the same checks.
 
 ## Pull requests
 
+- Open it against `dev`. Betas are built from there, and `main` holds what is stable.
 - One topic per pull request, with screenshots for visible changes.
 - Commit messages in English, starting with a verb: "Rank recently used apps first".
 - Every `unsafe` block needs a `// SAFETY:` comment. Clippy enforces this.

@@ -55,6 +55,8 @@ pub enum Loaded {
     Icon(String, Pixels),
     /// Results of the file search with this number.
     Files(usize, Vec<flitbar_index::Hit>),
+    /// There is a newer Flitbar.
+    Update(flitbar_core::updates::Release),
     /// Something the user started did not work.
     Failed(String),
 }

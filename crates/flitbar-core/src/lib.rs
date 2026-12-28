@@ -8,3 +8,4 @@ pub mod matching;
 pub mod motion;
 pub mod settings;
 pub mod tools;
+pub mod updates;
