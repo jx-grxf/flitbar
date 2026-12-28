@@ -1,0 +1,27 @@
+name: Bug
+description: Something does not work.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens?
+      description: What did you do, what did you expect and what happened instead? English or German.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Flitbar version
+      description: Output of `flitbar --version`
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: Run `winver`
+      placeholder: 11 25H2, build 26200
+    validations:
+      required: true

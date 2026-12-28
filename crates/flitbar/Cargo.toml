@@ -1,0 +1,11 @@
+[package]
+name = "flitbar"
+description = "A fast, native launcher and file search for Windows 11"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
