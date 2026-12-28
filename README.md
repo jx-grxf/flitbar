@@ -17,7 +17,11 @@ A launcher and file search for Windows 11, native and written in Rust.
 </div>
 
 > [!NOTE]
-> Flitbar has just started. There is nothing to download yet, and the features below are plans until their box is ticked.
+> Flitbar is in early development. There is no download yet, but you can build it. A ticked box works today, the rest are plans.
+
+<div align="center">
+<img src="assets/calculator.png" alt="Flitbar with the calculation (3,5+2)*12 and the result 66" width="720">
+</div>
 
 ## Why
 
@@ -27,35 +31,40 @@ Flitbar takes the Spotlight idea and builds it directly on Windows: Win32 for th
 
 ## Goals
 
-These are targets, not measurements. Real numbers replace them once there is something to measure.
+| | Target | Measured |
+|---|---|---|
+| Hotkey to visible window | under 16 ms | 13.2 ms median, 17.9 ms p95 |
+| Results after a keystroke | under 10 ms | 1.5 ms median, 2.2 ms p95 |
+| Private memory | under 50 MB | 65 MB, not there yet |
+| CPU while hidden | 0 % | about 0.3 % of one core over 5 s |
+| Telemetry | none | none |
 
-| | Target |
-|---|---|
-| Hotkey to visible window | under 16 ms |
-| Results after a keystroke | under 10 ms |
-| Memory of the search window's process | under 50 MB |
-| CPU while hidden | 0 % |
-| Telemetry | none |
+Measured with `flitbar --bench` on a Ryzen 5 5600G and an RTX 2060 at 144 Hz, without file search. The first row runs from a real key press until Windows has composed the window; the screen adds its own delay.
 
 ## Roadmap
 
 **0.1: the launcher**
 
-- [ ] Search window on a global hotkey
-- [ ] Apps from the Start menu and the Microsoft Store, with fuzzy matching (`vsc` finds Visual Studio Code)
-- [ ] Ranking that learns what you open
-- [ ] Calculator
+- [x] Search window on a global hotkey, <kbd>Alt</kbd>+<kbd>Space</kbd> by default
+- [x] Apps from the Start menu and the Microsoft Store, with fuzzy matching (`vsc` finds Visual Studio Code)
+- [x] Ranking that learns what you open
+- [x] Calculator
+- [x] Three looks: glass, neutral and compact
+- [ ] Installer, start with Windows and updates
+- [ ] Screen reader support
 
 **0.2: files**
 
 - [ ] File index read straight from NTFS and kept current while you work
+- [ ] Several drives and USB sticks, with drives and folders you can exclude
 - [ ] Take the place of the Windows search icon and <kbd>Win</kbd>+<kbd>S</kbd>, optional and reversible
 
 **0.3: for developers**
 
-- [ ] Find git repositories and open them in an editor or terminal
-- [ ] See which process holds a port, and end it
-- [ ] Base64, JSON, UUID, hashes and timestamps in place
+- [ ] Find git repositories and open them in VS Code, or with <kbd>Ctrl</kbd>+<kbd>Enter</kbd> in a terminal
+- [x] See which process holds a port with `:3000`, and end it
+- [x] `b64`, `json`, `hex` and `ts` convert in place
+- [ ] UUIDs and hashes
 
 **0.4: yours**
 
@@ -70,8 +79,10 @@ You need Windows 11, [Rust](https://rustup.rs) and the Visual Studio C++ build t
 ```powershell
 git clone https://github.com/jx-grxf/flitbar
 cd flitbar
-cargo run
+cargo run --release
 ```
+
+Flitbar then waits in the background for <kbd>Alt</kbd>+<kbd>Space</kbd>. Type `settings` to change the hotkey and the look, or `quit` to end it.
 
 Ideas and bug reports are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
