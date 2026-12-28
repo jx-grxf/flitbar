@@ -434,7 +434,7 @@ fn data(paths: &[String]) -> Result<IDataObject> {
 }
 
 /// The files in something that is dragged. Pictures from a website, for example, have none.
-fn files(data: &IDataObject) -> Vec<Item> {
+pub fn files(data: &IDataObject) -> Vec<Item> {
     // SAFETY: the medium is released once, and only read as what was asked for.
     unsafe {
         let Ok(mut medium) = data.GetData(&FILES) else { return Vec::new() };

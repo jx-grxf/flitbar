@@ -27,6 +27,8 @@ pub enum Command {
     Look(Look),
     Start(Start),
     Autostart(bool),
+    /// The entry in the right click menu of Explorer.
+    ContextMenu(bool),
     IndexAgain,
     Shelf,
     Clipboard,
@@ -38,7 +40,9 @@ pub enum Command {
 }
 
 /// Name, other words people try, in English and German, and what it does.
-const COMMANDS: [(&str, &str, Command); 15] = [
+const COMMANDS: [(&str, &str, Command); 17] = [
+    ("Right click menu: on", "Kontextmenü Rechtsklick Explorer an", Command::ContextMenu(true)),
+    ("Right click menu: off", "Kontextmenü Rechtsklick Explorer aus", Command::ContextMenu(false)),
     ("Clear clipboard history", "Zwischenablage Verlauf leeren löschen", Command::ClearClipboard),
     ("Look: Glass", "Aussehen Glas", Command::Look(Look::Glass)),
     ("Look: Neutral", "Aussehen Windows", Command::Look(Look::Neutral)),
@@ -136,6 +140,7 @@ const NETWORK: Icon = Icon::Glyph('\u{E968}');
 const GLOBE: Icon = Icon::Glyph('\u{E774}');
 const CLIPBOARD: Icon = Icon::Glyph('\u{E77F}');
 const FOLDER: Icon = Icon::Glyph('\u{E8B7}');
+const PLUS: Icon = Icon::Glyph('\u{E710}');
 const LOCK: Icon = Icon::Glyph('\u{E72E}');
 const PLAY: Icon = Icon::Glyph('\u{E768}');
 const INFO: Icon = Icon::Glyph('\u{E946}');
@@ -247,6 +252,8 @@ pub struct Search {
     /// So many of a long list are above the first row, and so many there are.
     pub skip: usize,
     pub found: usize,
+    /// Whether to tell about the entry in the right click menu.
+    pub offer_menu: bool,
     /// A newer Flitbar that is ready.
     pub update: Option<Version>,
     /// What is known about repositories, by path.
@@ -269,6 +276,7 @@ impl Search {
             filter: None,
             skip: 0,
             found: 0,
+            offer_menu: false,
             update: None,
             projects: HashMap::new(),
             repository_hint: tr("Open"),
@@ -287,7 +295,11 @@ impl Search {
             if start == Start::Recent {
                 rows.extend(self.favourites(now));
             }
-            rows.truncate(limit - usize::from(self.update.is_some()));
+            let offer = self.offer_menu && !self.selection.is_empty();
+            rows.truncate(limit - usize::from(self.update.is_some()) - usize::from(offer));
+            if offer {
+                rows.push(menu_row());
+            }
             rows.extend(self.update.map(update_row));
             return rows;
         }
@@ -644,6 +656,11 @@ fn task_row((name, _, icon, task): &(&'static str, &'static str, char, Task)) ->
     let (detail, hint) =
         if let Task::Page(_) = task { (tr("Windows settings"), tr("Open")) } else { ("Windows", tr("Run")) };
     Row::new(tr(name).into(), detail, hint, Icon::Glyph(*icon), Action::System(*task))
+}
+
+fn menu_row() -> Row {
+    let (title, detail) = (tr("Show this in the right click menu too"), tr("Just asked once"));
+    Row::new(title.into(), detail, tr("Switch on"), PLUS, Action::Run(Command::ContextMenu(true)))
 }
 
 fn update_row(version: Version) -> Row {

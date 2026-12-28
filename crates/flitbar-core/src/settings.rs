@@ -79,6 +79,9 @@ pub struct Settings {
     pub hidden_filters: Vec<Filter>,
     /// Whether there is an icon next to the clock.
     pub tray: bool,
+    /// Whether someone was told once about the entry in the right click menu.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub menu_offered: bool,
     /// Program that opens repositories. Without it Flitbar looks for VS Code.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
@@ -99,6 +102,7 @@ impl Default for Settings {
             start: Start::default(),
             hidden_filters: Vec::new(),
             tray: true,
+            menu_offered: false,
             editor: None,
             files: Files::default(),
             updates: Updates::default(),

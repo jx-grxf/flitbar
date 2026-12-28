@@ -48,7 +48,7 @@ use crate::files::{Files, State, drives, wanted};
 use crate::store::Store;
 use crate::theme::Theme;
 use crate::window::{CHECK_SETTINGS, HOTKEY_PAUSE, SHOW, UPDATE, animations, modifiers};
-use crate::{autostart, open, update, windows_search};
+use crate::{autostart, context_menu, open, update, windows_search};
 
 const CLASS: PCWSTR = w!("FlitbarPanel");
 const LOADED: u32 = WM_APP;
@@ -163,6 +163,7 @@ fn create(main: HWND, store: Store, files: Files, page: Page, problem: Option<St
         facts: Facts {
             page,
             autostart: autostart::is_on(),
+            context_menu: context_menu::is_on(),
             search_hidden: windows_search::hides_button(),
             search_keys: windows_search::has_keys(),
             restart: windows_search::needs_restart(main, settings.hotkey),
@@ -662,6 +663,12 @@ impl Panel {
             Action::Autostart(on) => {
                 self.facts.problem = autostart::set(on).err();
                 self.facts.autostart = autostart::is_on();
+                self.arrange();
+                return self.draw();
+            }
+            Action::ContextMenu(on) => {
+                self.facts.problem = context_menu::set(self.main, on).err();
+                self.facts.context_menu = context_menu::is_on();
                 self.arrange();
                 return self.draw();
             }

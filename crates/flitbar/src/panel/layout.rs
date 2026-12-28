@@ -52,6 +52,7 @@ pub enum Action {
     Look(Look),
     Start(Start),
     Autostart(bool),
+    ContextMenu(bool),
     Tray(bool),
     Language(Language),
     HideSearch(bool),
@@ -229,6 +230,8 @@ pub struct Facts {
     pub page: Page,
     pub settings: Settings,
     pub autostart: bool,
+    /// Whether the right click menu has an entry.
+    pub context_menu: bool,
     /// Whether the Windows search has no button in the taskbar.
     pub search_hidden: bool,
     /// Whether Win+S opens Flitbar.
@@ -517,6 +520,11 @@ fn settings(facts: &Facts) -> Vec<Item> {
             page.switch(tr("Start with Windows"), detail, facts.autostart, Action::Autostart(!facts.autostart));
             let detail = tr("Next to the clock. Windows may hide it behind the arrow");
             page.switch(tr("Show an icon"), detail, facts.settings.tray, Action::Tray(!facts.settings.tray));
+            let detail = tr(
+                "\u{201C}With Flitbar\u{201D} for files and folders. May be below \u{201C}Show more options\u{201D}",
+            );
+            let on = facts.context_menu;
+            page.switch(tr("Show in the right click menu"), detail, on, Action::ContextMenu(!on));
             page.heading(tr("Language"));
             let own = language::current();
             // Each in its own language, for whoever ended up in the wrong one.
@@ -761,6 +769,7 @@ mod tests {
             page,
             settings,
             autostart: false,
+            context_menu: false,
             search_hidden: true,
             search_keys: true,
             restart: true,
