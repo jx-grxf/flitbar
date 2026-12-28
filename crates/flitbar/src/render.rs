@@ -51,6 +51,8 @@ pub struct View<'a> {
     pub caret: bool,
     pub rows: &'a [Row],
     pub selected: usize,
+    /// What Enter does with the selected row.
+    pub hint: &'a str,
     pub metrics: &'a Metrics,
     pub theme: &'a Theme,
     pub icons: &'a HashMap<String, Pixels>,
@@ -248,20 +250,20 @@ impl Renderer {
             self.draw_icon(view, row, left, top + (metrics.row - metrics.icon) / 2.0, selected)?;
 
             let right = metrics.width - MARGIN - 12.0;
-            let side = if selected && !row.hint.is_empty() {
-                format!("{}  {RETURN_KEY}", row.hint)
+            let side = if selected && !view.hint.is_empty() {
+                format!("{}  {RETURN_KEY}", view.hint)
             } else {
                 row.detail.clone()
             };
             let side_units = side.encode_utf16().count() as u32;
             let side = self.layout(&side, &self.formats.detail, 260.0, metrics.row)?;
-            if selected && !row.hint.is_empty() {
+            if selected && !view.hint.is_empty() {
                 let key = DWRITE_TEXT_RANGE { startPosition: side_units - 1, length: 1 };
                 // SAFETY: the range is the last character of the layout.
                 unsafe { side.SetFontFamilyName(w!("Segoe Fluent Icons"), key)? };
             }
             let side_width = width(&side)?;
-            let color = if selected && !row.hint.is_empty() { theme.accent } else { theme.muted };
+            let color = if selected && !view.hint.is_empty() { theme.accent } else { theme.muted };
             self.text_at(&side, right - side_width, top, color);
 
             let left = left + metrics.icon + 14.0;

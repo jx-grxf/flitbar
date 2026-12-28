@@ -80,6 +80,16 @@ impl Row {
         self.icon == INFO
     }
 
+    /// What Enter does while Ctrl or Shift is held.
+    pub fn hint_with(&self, ctrl: bool, shift: bool) -> &'static str {
+        match self.action {
+            Action::Repository(_) if ctrl => "Open in terminal",
+            Action::Repository(_) if shift => "Open folder",
+            Action::App(_) if ctrl && shift => "Run as administrator",
+            _ => self.hint,
+        }
+    }
+
     /// The key under which a pick is remembered.
     pub fn id(&self) -> Option<&str> {
         match &self.action {
@@ -92,12 +102,14 @@ impl Row {
 pub struct Search {
     pub entries: Vec<Entry>,
     pub history: History,
+    /// What Enter does with a repository.
+    pub repository_hint: &'static str,
     scorer: Scorer,
 }
 
 impl Search {
     pub fn new(history: History) -> Self {
-        Self { entries: Vec::new(), history, scorer: Scorer::default() }
+        Self { entries: Vec::new(), history, repository_hint: "Open", scorer: Scorer::default() }
     }
 
     pub fn rows(&mut self, text: &str, start: Start, limit: usize, now: u64) -> Vec<Row> {
@@ -132,7 +144,7 @@ impl Search {
                 let learned = self.history.bonus(text, &entry.target, now);
                 // Between equal names most people mean the app.
                 let app = if entry.kind == Kind::App { 24 } else { 0 };
-                found.push((score, learned + app, entry_row(entry)));
+                found.push((score, learned + app, self.entry_row(entry)));
             }
         }
         for (name, command) in COMMANDS {
@@ -160,17 +172,19 @@ impl Search {
         ids.iter()
             .filter_map(|id| self.entries.iter().find(|entry| entry.target == *id))
             .take(5)
-            .map(entry_row)
+            .map(|entry| self.entry_row(entry))
             .collect()
     }
-}
 
-fn entry_row(entry: &Entry) -> Row {
-    let (detail, action) = match entry.kind {
-        Kind::App => ("App".to_owned(), Action::App(entry.target.clone())),
-        Kind::Repository => (short_path(&entry.target), Action::Repository(entry.target.clone())),
-    };
-    Row::new(entry.name.clone(), detail, "Open", Icon::Shell, action)
+    fn entry_row(&self, entry: &Entry) -> Row {
+        let (detail, hint, action) = match entry.kind {
+            Kind::App => ("App".to_owned(), "Open", Action::App(entry.target.clone())),
+            Kind::Repository => {
+                (short_path(&entry.target), self.repository_hint, Action::Repository(entry.target.clone()))
+            }
+        };
+        Row::new(entry.name.clone(), detail, hint, Icon::Shell, action)
+    }
 }
 
 /// The folder that holds the repository, with the home folder as `~`.
@@ -240,6 +254,13 @@ mod tests {
         assert_eq!(titles(&mut search), 2, "the game and the web");
         search.history.record("beam", "Debuggable Package Manager", 100);
         assert_eq!(titles(&mut search), 3);
+    }
+
+    #[test]
+    fn held_keys_change_what_enter_does() {
+        let rows = search().rows("flitbar", Start::Bar, 8, 100);
+        let hints = [(false, false), (true, false), (false, true)].map(|(ctrl, shift)| rows[0].hint_with(ctrl, shift));
+        assert_eq!(hints, ["Open", "Open in terminal", "Open folder"]);
     }
 
     #[test]

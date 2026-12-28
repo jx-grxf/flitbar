@@ -62,7 +62,7 @@ Measured with `flitbar --bench` on a Ryzen 5 5600G and an RTX 2060 at 144 Hz, wi
 
 **0.3: for developers**
 
-- [ ] Find git repositories and open them in VS Code, or with <kbd>Ctrl</kbd>+<kbd>Enter</kbd> in a terminal
+- [x] Find git repositories and open them in VS Code, with <kbd>Shift</kbd>+<kbd>Enter</kbd> in Explorer or with <kbd>Ctrl</kbd>+<kbd>Enter</kbd> in a terminal
 - [x] See which process holds a port with `:3000`, and end it
 - [x] `b64`, `json`, `hex` and `ts` convert in place
 - [ ] UUIDs and hashes
