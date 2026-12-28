@@ -62,7 +62,7 @@ The settings show everything Flitbar can do, act it out, and let you switch off 
 <img src="assets/filters.png" alt="Below the bar are apps, files, settings, commands, copied things, windows, projects and conversions, with conversions chosen" width="620">
 </div>
 
-Just type to search everywhere. To search only one kind of thing, click it or press <kbd>Tab</kbd>.
+Just type to search everywhere. To search only one kind of thing, click it or press <kbd>Tab</kbd>. Right click one to choose which are shown.
 
 ## Goals
 

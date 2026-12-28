@@ -1,9 +1,12 @@
 //! The kinds of things below the bar. Choosing one searches only there, choosing none searches everywhere.
 
-use flitbar_core::features::{Feature, Features};
-use flitbar_core::language::tr;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+use crate::features::{Feature, Features};
+use crate::language::tr;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Filter {
     Apps,
     Files,

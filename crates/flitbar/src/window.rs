@@ -5,6 +5,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flitbar_core::features::Feature;
 use flitbar_core::field::{Move, TextField};
+use flitbar_core::filter::{self, Filter};
 use flitbar_core::language::{self, Language, fill, tr};
 use flitbar_core::motion::Motion;
 use flitbar_core::settings::{Hotkey, Settings};
@@ -25,8 +26,8 @@ use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
-    UnregisterHotKey, VIRTUAL_KEY, VK_A, VK_BACK, VK_C, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME,
-    VK_LEFT, VK_OEM_COMMA, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP, VK_V, VK_X,
+    UnregisterHotKey, VIRTUAL_KEY, VK_A, VK_APPS, VK_BACK, VK_C, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
+    VK_HOME, VK_LEFT, VK_OEM_COMMA, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP, VK_V, VK_X,
 };
 use windows::Win32::UI::Shell::{NIN_SELECT, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -35,11 +36,10 @@ use windows::core::{PCWSTR, Result, w};
 use crate::catalog::{self, Loaded, Pixels};
 use crate::clipboard::Content;
 use crate::files::Files;
-use crate::filter::{self, Filter};
 use crate::panel::{self, Page};
 use crate::preview::{self, Preview, Source};
 use crate::render::{GEAR, MARGIN, Renderer, View};
-use crate::search::{Action, Command, Row, Search, blocker_rows};
+use crate::search::{Action, Command, Forget, Row, Search, blocker_rows};
 use crate::store::Store;
 use crate::theme::{Metrics, Theme};
 use crate::tray::{self, Choice};
@@ -175,7 +175,7 @@ pub fn run(bench: Option<Bench>) -> Result<()> {
         window,
         settings_seen: store.as_ref().and_then(Store::settings_changed),
         store,
-        metrics: Metrics::new(settings.look, settings.features.has(Feature::Filters)),
+        metrics: Metrics::new(settings.look, settings.has_filters()),
         theme: Theme::current(settings.look),
         settings,
         renderer: None,
@@ -400,7 +400,22 @@ impl App {
                 self.scroll(if (wparam.0 >> 16) as i16 > 0 { -2 } else { 2 });
             }
             WM_LBUTTONUP if self.over_gear(lparam.0 as i16, (lparam.0 >> 16) as i16) => {
-                self.command(Command::Settings);
+                if self.shows_clips() {
+                    self.clip_menu();
+                } else {
+                    self.command(Command::Settings);
+                }
+            }
+            // This is where the kinds can be chosen.
+            WM_RBUTTONUP if self.filter_at(lparam.0 as i16, (lparam.0 >> 16) as i16).is_some() => {
+                self.hide();
+                self.open_panel(Page::Look, None);
+            }
+            WM_RBUTTONUP if self.shows_clips() => {
+                if let Some(index) = self.row_at((lparam.0 >> 16) as i16).filter(|_| !self.fixed) {
+                    self.selected = index;
+                    self.clip_menu();
+                }
             }
             WM_LBUTTONUP => {
                 if let Some(filter) = self.filter_at(lparam.0 as i16, (lparam.0 >> 16) as i16) {
@@ -491,7 +506,9 @@ impl App {
     fn over_gear(&self, x: i16, y: i16) -> bool {
         let (x, y) = (f32::from(x) / self.scale, f32::from(y) / self.scale);
         let left = self.metrics.width - MARGIN - GEAR;
-        self.field.text().is_empty() && (left..left + GEAR).contains(&x) && (0.0..self.metrics.bar).contains(&y)
+        (self.field.text().is_empty() || self.shows_clips())
+            && (left..left + GEAR).contains(&x)
+            && (0.0..self.metrics.bar).contains(&y)
     }
 
     fn move_on(&mut self) -> bool {
@@ -915,7 +932,7 @@ impl App {
         speak(self.settings.language);
         self.search.repository_hint = open::repository_hint(self.settings.editor.as_deref());
         self.use_features();
-        self.metrics = Metrics::new(self.settings.look, self.settings.features.has(Feature::Filters));
+        self.metrics = Metrics::new(self.settings.look, self.settings.has_filters());
         self.theme = Theme::current(self.settings.look);
         self.renderer = None;
         self.style_window();
@@ -1037,6 +1054,46 @@ impl App {
         true
     }
 
+    /// Whether the rows are the history or its menu.
+    fn shows_clips(&self) -> bool {
+        matches!(self.rows.first(), Some(Row { action: Action::Paste(_) | Action::Forget(_), .. }))
+    }
+
+    /// Opens the menu of the history, or goes back from it.
+    fn clip_menu(&mut self) {
+        if self.fixed {
+            return self.update();
+        }
+        let selected = match self.rows.get(self.selected).map(|row| &row.action) {
+            Some(Action::Paste(clip)) => Some(clip.clone()),
+            _ => None,
+        };
+        let rows = self.search.clip_menu(selected.as_deref());
+        self.answer(rows);
+    }
+
+    fn forget(&mut self, what: Forget) {
+        match what {
+            Forget::One(id) => self.search.clips.remove(id),
+            Forget::Pictures => self.search.clips.remove_pictures(),
+            Forget::All => self.search.clips.clear(),
+            Forget::SwitchOff => return self.switch(Feature::Clipboard, false),
+        }
+        self.update();
+    }
+
+    fn switch(&mut self, feature: Feature, on: bool) {
+        let mut settings = self.settings.clone();
+        settings.features.set(feature, on);
+        if let Some(store) = &self.store {
+            if let Err(error) = store.save_settings(&settings) {
+                return self.note(&fill("Settings: {}", &[&error]));
+            }
+            self.settings_seen = store.settings_changed();
+        }
+        self.apply(settings);
+    }
+
     /// Takes the selected entry out of the history.
     fn forget_clip(&mut self) -> bool {
         let Some(Row { action: Action::Paste(clip), .. }) = self.rows.get(self.selected) else { return false };
@@ -1065,7 +1122,7 @@ impl App {
     }
 
     fn draw(&mut self) {
-        let filters = self.filters();
+        let (filters, more) = (self.filters(), self.shows_clips());
         // A lost graphics device shows up as an error; a new renderer fixes it.
         for _ in 0..2 {
             if self.renderer.is_none() {
@@ -1103,6 +1160,7 @@ impl App {
                 filter_hover: self.filter_hover,
                 previews: self.settings.features.has(Feature::Preview),
                 gear: self.gear,
+                more,
                 hint: row.map_or("", |row| row.hint_with(held(VK_CONTROL), held(VK_SHIFT))),
                 metrics: &self.metrics,
                 theme: &self.theme,
@@ -1156,6 +1214,9 @@ impl App {
             }
             VK_ESCAPE | VK_LEFT | VK_RIGHT if self.preview.is_some() => return self.close_preview(),
             VK_RIGHT if !ctrl && !shift && self.field.at_end() && self.open_preview() => return,
+            VK_APPS if self.shows_clips() => return self.clip_menu(),
+            // Back from the menu to the history.
+            VK_ESCAPE | VK_LEFT if self.fixed && self.shows_clips() => {}
             VK_ESCAPE | VK_BACK if self.field.text().is_empty() && self.search.filter.is_some() => {
                 return self.filter(None);
             }
@@ -1232,7 +1293,8 @@ impl App {
         }
         let projects = self.search.entries.iter().any(|entry| entry.kind == catalog::Kind::Repository);
         let useful = |filter: &Filter| filter.is_useful(&self.settings.features, self.settings.files.enabled, projects);
-        filter::ALL.into_iter().filter(useful).collect()
+        let shown = |filter: &Filter| !self.settings.hidden_filters.contains(filter);
+        filter::ALL.into_iter().filter(shown).filter(useful).collect()
     }
 
     /// Searches only one kind of thing from now on, or everywhere again.
@@ -1352,16 +1414,9 @@ impl App {
             Action::Start { command, .. } if command.is_empty() => return,
             Action::Start { path, command } => self.start(move || open::run_project(&path, &command)),
             Action::Enable(feature) => {
-                let mut settings = self.settings.clone();
-                settings.features.set(feature, true);
-                if let Some(store) = &self.store {
-                    if let Err(error) = store.save_settings(&settings) {
-                        return self.note(&fill("Settings: {}", &[&error]));
-                    }
-                    self.settings_seen = store.settings_changed();
-                }
-                return self.apply(settings);
+                return self.switch(feature, true);
             }
+            Action::Forget(what) => return self.forget(what),
             Action::Tool(Tool::Blockers) => {
                 let paths: Vec<String> = self.search.selection.iter().map(|item| item.path.clone()).collect();
                 self.note(tr("Asking Windows"));
@@ -1452,6 +1507,11 @@ impl App {
             Command::Clipboard => {
                 self.field.clear();
                 return self.filter(Some(Filter::Clipboard));
+            }
+            Command::ClearClipboard => {
+                self.search.clips.clear();
+                self.field.clear();
+                return self.note(tr("The clipboard history is empty now"));
             }
             Command::Shelf => {
                 if let Err(error) = card::open(settings.look) {

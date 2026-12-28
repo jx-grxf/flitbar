@@ -215,6 +215,10 @@ impl Clips {
         self.0.retain(|clip| clip.id != id);
     }
 
+    pub fn remove_pictures(&mut self) {
+        self.0.retain(|clip| !matches!(clip.content, Content::Picture { .. }));
+    }
+
     pub fn clear(&mut self) {
         self.0.clear();
     }
@@ -404,6 +408,9 @@ mod tests {
         assert_eq!(clips.find("").count(), 3);
         assert_eq!(titles(&clips, "bild").len(), 3);
         assert_eq!(titles(&clips, "old").len(), 0);
+        clips.add(text("new"));
+        clips.remove_pictures();
+        assert_eq!(titles(&clips, ""), ["new"]);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use flitbar_core::filter::Filter;
 use flitbar_core::language::tr;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
@@ -14,7 +15,6 @@ use windows::core::{Result, w};
 
 use crate::canvas::{Canvas, width};
 use crate::catalog::{PICTURE, Pixels};
-use crate::filter::Filter;
 use crate::preview::{Content, Preview};
 use crate::search::{Action, Icon, Row};
 use crate::theme::{Metrics, Theme};
@@ -37,6 +37,8 @@ pub struct View<'a> {
     pub appear: f32,
     /// Whether the mouse is over the way to the settings.
     pub gear: bool,
+    /// Shows the way to the menu of the history in its place.
+    pub more: bool,
     /// What Enter does with the selected row.
     pub hint: &'a str,
     pub metrics: &'a Metrics,
@@ -113,7 +115,7 @@ impl Renderer {
         let left = MARGIN + 10.0;
         self.canvas.magnifier(left + metrics.icon / 2.0, metrics.bar / 2.0, metrics.query_size * 0.36, theme.muted);
         let left = left + metrics.icon + 14.0;
-        let width = metrics.width - left - 20.0;
+        let width = metrics.width - left - if view.more { MARGIN + GEAR } else { 20.0 };
         let (shown, color) =
             if view.text.is_empty() { (view.placeholder, theme.muted) } else { (view.text, theme.text) };
         let layout = self.canvas.layout(shown, &self.formats.query, width, metrics.bar)?;
@@ -136,8 +138,9 @@ impl Renderer {
             }
             self.canvas.context.PopAxisAlignedClip();
         }
-        if view.text.is_empty() {
-            let layout = self.canvas.layout("\u{E713}", &self.formats.glyph, GEAR, metrics.bar)?;
+        if view.text.is_empty() || view.more {
+            let glyph = if view.more { "\u{E712}" } else { "\u{E713}" };
+            let layout = self.canvas.layout(glyph, &self.formats.glyph, GEAR, metrics.bar)?;
             let color = if view.gear { theme.accent } else { theme.muted };
             self.canvas.text_at(&layout, metrics.width - MARGIN - GEAR, 0.0, color);
         }
@@ -264,6 +267,7 @@ impl Renderer {
                     | Action::Enable(_)
                     | Action::ShowUpdate(_)
                     | Action::Paste(_)
+                    | Action::Forget(_)
             );
             if selected && known {
                 let folder = self.canvas.layout(&row.detail, &self.formats.detail, 220.0, metrics.row)?;

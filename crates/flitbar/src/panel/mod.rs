@@ -651,6 +651,7 @@ impl Panel {
                 self.facts.shown = feature;
                 self.time = 0.0;
             }
+            Action::ShowFilter(filter, on) => settings.show_filter(filter, on),
             Action::Tray(on) => settings.tray = on,
             Action::Language(language) => {
                 settings.language = Some(language);
