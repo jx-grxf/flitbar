@@ -2,6 +2,7 @@
 
 mod layout;
 mod paint;
+mod pin;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -42,7 +43,7 @@ use crate::files::{Files, State, drives, wanted};
 use crate::store::Store;
 use crate::theme::Theme;
 use crate::window::{CHECK_SETTINGS, HOTKEY_PAUSE, SHOW, animations, modifiers};
-use crate::{autostart, open};
+use crate::{autostart, open, windows_search};
 
 const CLASS: PCWSTR = w!("FlitbarPanel");
 const LOADED: u32 = WM_APP;
@@ -76,6 +77,8 @@ struct Panel {
     last: Option<Instant>,
     loaded: (Sender<Loaded>, Receiver<Loaded>),
     folders: (Sender<String>, Receiver<String>),
+    /// Sent by Explorer when the taskbar is new.
+    taskbar_created: u32,
 }
 
 thread_local! {
@@ -147,7 +150,17 @@ fn create(main: HWND, store: Store, files: Files, page: Page, problem: Option<St
         store,
         files,
         theme: Theme::solid(settings.look),
-        facts: Facts { page, settings, autostart: autostart::is_on(), capturing: false, problem, drives: Vec::new() },
+        facts: Facts {
+            page,
+            autostart: autostart::is_on(),
+            search_hidden: windows_search::hides_button(),
+            search_keys: windows_search::has_keys(),
+            restart: windows_search::needs_restart(main, settings.hotkey),
+            settings,
+            capturing: false,
+            problem,
+            drives: Vec::new(),
+        },
         items: Vec::new(),
         painter: None,
         scale: dpi as f32 / 96.0,
@@ -165,6 +178,8 @@ fn create(main: HWND, store: Store, files: Files, page: Page, problem: Option<St
         last: None,
         loaded: channel(),
         folders: channel(),
+        // SAFETY: a constant string.
+        taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
     };
     panel.style();
     panel.find_drives();
@@ -173,6 +188,7 @@ fn create(main: HWND, store: Store, files: Files, page: Page, problem: Option<St
         let wanted = vec![("logo".to_owned(), program.to_string_lossy().into_owned())];
         catalog::load_icons(window.0 as isize, LOADED, 256, wanted, panel.loaded.0.clone());
     }
+    pin::describe(window);
     // SAFETY: our own window. The timer ends with it.
     unsafe { SetTimer(Some(window), TIMER, 100, None) };
     PANEL.set(Some(panel));
@@ -192,6 +208,7 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
         // Only now nothing uses it any more. A borrow would mean it is closing from within itself.
         let closed = PANEL.with(|panel| panel.try_borrow_mut().ok().and_then(|mut panel| panel.take()));
         if let Some(panel) = closed {
+            pin::forget(window);
             panel.closed();
         }
         return LRESULT(0);
@@ -250,7 +267,10 @@ impl Panel {
                 while let Ok(loaded) = self.loaded.1.try_recv() {
                     match loaded {
                         Loaded::Icon(_, pixels) => self.logo = Some(pixels),
-                        Loaded::Failed(message) => self.facts.problem = Some(message),
+                        Loaded::Failed(message) => {
+                            self.facts.problem = Some(message);
+                            self.arrange();
+                        }
                         _ => {}
                     }
                 }
@@ -296,6 +316,13 @@ impl Panel {
             }
             // Windows has to answer this itself. `ValidateRect` leaves some requests open, which then come forever.
             WM_PAINT => {
+                self.draw();
+                return None;
+            }
+            _ if message == self.taskbar_created => {
+                // Not asked again: trying the keys now could take them from an Explorer that is just starting.
+                self.facts.restart = false;
+                self.arrange();
                 self.draw();
                 return None;
             }
@@ -562,6 +589,31 @@ impl Panel {
                 self.facts.autostart = autostart::is_on();
                 self.arrange();
                 return self.draw();
+            }
+            Action::HideSearch(on) => {
+                self.facts.problem = windows_search::hide_button(on).err();
+                self.facts.search_hidden = windows_search::hides_button();
+                self.arrange();
+                return self.draw();
+            }
+            Action::SearchKeys(on) => {
+                self.facts.problem = windows_search::take_keys(on).err();
+                self.facts.search_keys = windows_search::has_keys();
+                self.facts.restart = windows_search::needs_restart(self.main, settings.hotkey);
+                self.arrange();
+                return self.draw();
+            }
+            Action::RestartTaskbar => {
+                let (windows, created) = ([self.window.0 as isize, self.main.0 as isize], self.taskbar_created);
+                return self.start(move || {
+                    windows_search::restart_explorer()?;
+                    // Explorer tells everyone itself, but that does not always arrive. Twice does no harm.
+                    for window in windows {
+                        // SAFETY: posting to a window that is gone fails without side effects.
+                        let _ = unsafe { PostMessageW(Some(HWND(window as _)), created, WPARAM(0), LPARAM(0)) };
+                    }
+                    Ok(())
+                });
             }
             Action::Index { quietly } => {
                 settings.files.enabled = true;

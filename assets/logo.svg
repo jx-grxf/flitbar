@@ -1,14 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Flitbar">
   <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#24262f"/><stop offset="1" stop-color="#101117"/></linearGradient>
-    <linearGradient id="bar" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#ff7a45"/><stop offset="1" stop-color="#ffc24b"/></linearGradient>
-    <linearGradient id="trail" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#ff7a45" stop-opacity="0"/><stop offset="1" stop-color="#ff7a45" stop-opacity=".75"/></linearGradient>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#30333f"/><stop offset="1" stop-color="#111219"/></linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".38"/><stop offset="1" stop-color="#fff" stop-opacity=".12"/></linearGradient>
+    <linearGradient id="bar" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#ff6233"/><stop offset=".55" stop-color="#ff9440"/><stop offset="1" stop-color="#ffcb52"/></linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".35"/><stop offset=".55" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <linearGradient id="trail" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#ff6a3a" stop-opacity=".1"/><stop offset="1" stop-color="#ff8a45" stop-opacity=".9"/></linearGradient>
+    <radialGradient id="glow" cx=".5" cy=".5" r=".5"><stop stop-color="#ff7a3c" stop-opacity=".5"/><stop offset="1" stop-color="#ff7a3c" stop-opacity="0"/></radialGradient>
   </defs>
   <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#tile)"/>
-  <rect x="8.75" y="8.75" width="238.500" height="238.500" rx="55.250" fill="none" stroke="#fff" stroke-opacity=".1" stroke-width="1.500"/>
-  <rect x="44" y="78" width="104" height="12" rx="6" fill="url(#trail)"/>
-  <rect x="32" y="166" width="84" height="12" rx="6" fill="url(#trail)"/>
-  <rect x="60" y="104" width="160" height="48" rx="24" fill="url(#bar)"/>
-  <circle cx="191" cy="126" r="9" fill="none" stroke="#101117" stroke-width="6"/>
-  <path d="m198 133 7 7" stroke="#101117" stroke-width="6" stroke-linecap="round"/>
+  <ellipse cx="128" cy="128" rx="112" ry="84" fill="url(#glow)"/>
+  <rect x="10" y="10" width="236" height="236" rx="54" fill="none" stroke="url(#edge)" stroke-width="4"/>
+  <rect x="44" y="62" width="104" height="16" rx="8" fill="url(#trail)"/>
+  <rect x="30" y="178" width="92" height="16" rx="8" fill="url(#trail)"/>
+  <rect x="34" y="94" width="194" height="68" rx="34" fill="url(#bar)"/>
+  <rect x="34" y="94" width="194" height="68" rx="34" fill="url(#shine)"/>
+  <g fill="none" stroke="#14151c" stroke-width="10" stroke-linecap="round">
+    <circle cx="188" cy="125" r="14"/>
+    <path d="m199 136 9 9"/>
+  </g>
 </svg>

@@ -59,6 +59,7 @@ Measured with `flitbar --bench` on a Ryzen 5 5600G and an RTX 2060 at 144 Hz wit
 - [x] Three looks: glass, neutral and compact
 - [x] Installer without administrator rights, start with Windows
 - [x] A welcome for the first start, a settings window and an icon next to the clock
+- [x] Takes the place of the Windows search in the taskbar and on <kbd>Win</kbd>+<kbd>S</kbd>, and gives it back when you switch it off or uninstall
 - [x] Smooth motion that follows the animation switch of Windows
 - [ ] Updates from inside Flitbar
 - [ ] Screen reader support

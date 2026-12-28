@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Search with Flitbar">
+  <defs>
+    <linearGradient id="lens" x1="0" y1="0" x2="256" y2="256" gradientUnits="userSpaceOnUse"><stop offset=".1" stop-color="#ffc648"/><stop offset=".5" stop-color="#ff8a3d"/><stop offset=".95" stop-color="#ff5230"/></linearGradient>
+  </defs>
+  <circle cx="108" cy="108" r="74" fill="#ff8a3d" fill-opacity=".2"/>
+  <g fill="none" stroke="url(#lens)" stroke-linecap="round">
+    <circle cx="108" cy="108" r="74" stroke-width="28"/>
+    <path d="m164 164 58 58" stroke-width="36"/>
+  </g>
+</svg>

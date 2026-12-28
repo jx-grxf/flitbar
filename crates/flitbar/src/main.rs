@@ -15,6 +15,7 @@ mod store;
 mod theme;
 mod tray;
 mod window;
+mod windows_search;
 
 use std::process::ExitCode;
 
@@ -37,6 +38,7 @@ Without options Flitbar starts in the background, or opens if it already runs.
 Options:
       --bench    Measure speed and memory. Opens the window 30 times, takes about 20 seconds
       --quit     End the running Flitbar
+      --restore  Give the taskbar button and Win+S back to the Windows search
   -h, --help     Print help
   -V, --version  Print version";
 
@@ -52,6 +54,13 @@ fn main() -> ExitCode {
         None => launch(),
         Some("--bench") => bench::bench(),
         Some("--quit") => quit(),
+        Some("--restore") => match windows_search::restore() {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                eprintln!("{error}");
+                return ExitCode::FAILURE;
+            }
+        },
         Some("-h" | "--help") => {
             println!("{HELP}");
             Ok(())
@@ -97,7 +106,7 @@ fn launch() -> windows::core::Result<()> {
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let _ = AllowSetForegroundWindow(ASFW_ANY);
             let window = FindWindowW(window::CLASS, None)?;
-            return PostMessageW(Some(window), window::SHOW, WPARAM(0), LPARAM(0));
+            return PostMessageW(Some(window), window::SHOW, WPARAM(window::BY_CLICK), LPARAM(0));
         }
         window::run(None)
     }
