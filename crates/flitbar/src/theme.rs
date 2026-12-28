@@ -80,7 +80,7 @@ impl Theme {
     }
 
     fn new(look: Look, glass: bool) -> Self {
-        let dark = !personalize(w!("AppsUseLightTheme"));
+        let dark = is_dark();
         let accent = match look {
             Look::Neutral if dark => lighter(windows_accent()),
             Look::Neutral => windows_accent(),
@@ -122,6 +122,10 @@ impl Theme {
 /// Halfway to white, so dark accent colours stay readable as text on a dark window.
 fn lighter(rgb: u32) -> u32 {
     ((rgb & 0xFE_FEFE) >> 1) + 0x7F_7F7F
+}
+
+pub fn is_dark() -> bool {
+    !personalize(w!("AppsUseLightTheme"))
 }
 
 /// A switch of the Windows colour settings, on if it was never touched.

@@ -7,6 +7,7 @@ use flitbar_index::Hit;
 
 use crate::catalog::{Entry, Kind, icon_key};
 use crate::ports;
+use crate::system::{TASKS, Task};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -44,6 +45,7 @@ pub enum Action {
     Web(String),
     Run(Command),
     Tool(Tool),
+    System(Task),
     Nothing,
 }
 
@@ -201,6 +203,15 @@ impl Search {
                 && let Some(score) = self.scorer.score(&query, name).max(self.scorer.score(&query, words))
             {
                 found.push((score, -40, Row::new(name.into(), "Flitbar", "Run", GEAR, Action::Run(command))));
+            }
+        }
+        for (name, words, icon, task) in TASKS {
+            if text.chars().count() >= 2
+                && let Some(score) = self.scorer.score(&query, name).max(self.scorer.score(&query, words))
+            {
+                let (detail, hint) =
+                    if let Task::Page(_) = task { ("Windows settings", "Open") } else { ("Windows", "Run") };
+                found.push((score, -20, Row::new(name.into(), detail, hint, Icon::Glyph(icon), Action::System(task))));
             }
         }
         // Next to a good match, letters scattered over a long name are only noise.
@@ -401,6 +412,24 @@ mod tests {
         assert_eq!(first(&mut search, "terminal"), Action::App("terminal".into()));
         search.selection.clear();
         assert!(search.rows("", Start::Bar, 8, 100).is_empty());
+    }
+
+    #[test]
+    fn windows_settings_are_found_in_both_languages() {
+        let mut search = search();
+        for (text, name) in [
+            ("bluetooth", "Bluetooth"),
+            ("wlan", "Wi-Fi"),
+            ("ton", "Sound"),
+            ("bildschirm", "Display"),
+            ("dunkel", "Switch dark mode"),
+            ("neustart", "Restart"),
+            ("herunterfahren", "Shut down"),
+            ("papierkorb", "Empty Recycle Bin"),
+            ("sperren", "Lock"),
+        ] {
+            assert_eq!(search.rows(text, Start::Bar, 8, 100)[0].title, name, "{text}");
+        }
     }
 
     #[test]

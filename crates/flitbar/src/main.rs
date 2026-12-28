@@ -14,6 +14,7 @@ mod render;
 mod search;
 mod selection;
 mod store;
+mod system;
 mod theme;
 mod tools;
 mod tray;

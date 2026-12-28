@@ -88,7 +88,7 @@ struct App {
     rows: Vec<Row>,
     selected: usize,
     /// The process that ends with the next Enter.
-    armed: Option<(u16, u32)>,
+    armed: Option<Action>,
     visible: bool,
     hidden: Instant,
     motion: Moving,
@@ -918,9 +918,10 @@ impl App {
         let editor = self.settings.editor.clone();
         match row.action.clone() {
             Action::Nothing => return,
-            Action::EndProcess { port, id } if self.armed != Some((port, id)) => {
-                self.armed = Some((port, id));
-                self.rows[self.selected].hint = "Press again to end it";
+            action if needs_confirmation(&action) && self.armed.as_ref() != Some(&action) => {
+                let end = matches!(action, Action::EndProcess { .. });
+                self.rows[self.selected].hint = if end { "Press again to end it" } else { "Press again" };
+                self.armed = Some(action);
                 return self.draw();
             }
             Action::EndProcess { port, id } => {
@@ -937,6 +938,7 @@ impl App {
                 }
             }
             Action::Run(command) => return self.command(command),
+            Action::System(task) => self.start(move || task.run()),
             Action::Tool(Tool::CopyPath) => {
                 let paths: Vec<&str> = self.search.selection.iter().map(|item| item.path.as_str()).collect();
                 if let Err(error) = open::copy(self.window, &paths.join("\r\n")) {
@@ -1057,6 +1059,15 @@ pub fn modifiers(hotkey: Hotkey) -> HOT_KEY_MODIFIERS {
 fn held(key: VIRTUAL_KEY) -> bool {
     // SAFETY: no pointers involved.
     unsafe { GetKeyState(key.0.into()) < 0 }
+}
+
+/// Whether Enter has to be pressed twice.
+fn needs_confirmation(action: &Action) -> bool {
+    match action {
+        Action::EndProcess { .. } => true,
+        Action::System(task) => task.needs_confirmation(),
+        _ => false,
+    }
 }
 
 fn game_running() -> bool {
