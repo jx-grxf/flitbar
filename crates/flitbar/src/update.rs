@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
 
+use flitbar_core::language::{fill, tr};
 use flitbar_core::updates::{Channel, Release, Status, Version, newest};
 use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
@@ -66,7 +67,7 @@ fn folder() -> Option<PathBuf> {
 /// `step` hears how many percent are there.
 pub fn install(release: &Release, step: &dyn Fn(usize)) -> Result<(), String> {
     if !is_installed() {
-        return Err("This is the portable Flitbar. Please download the new one from GitHub".into());
+        return Err(tr("This is the portable Flitbar. Please download the new one from GitHub").into());
     }
     set(Status::Loading);
     let result = download(release, step);
@@ -81,9 +82,9 @@ fn download(release: &Release, step: &dyn Fn(usize)) -> Result<(), String> {
     let size = release.size.max(1);
     let bytes = fetch(&release.installer, LARGEST_INSTALLER, &|loaded| step((loaded * 100 / size).min(100)))?;
     if sha256(&bytes) != release.sha256 {
-        return Err("The download is damaged and was not installed. Please try again".into());
+        return Err(tr("The download is damaged and was not installed. Please try again").into());
     }
-    let folder = folder().ok_or("There is no folder for the download")?;
+    let folder = folder().ok_or(tr("There is no folder for the download"))?;
     let installer = folder.join(format!("flitbar-{}-setup.exe", release.version));
     std::fs::create_dir_all(&folder)
         .and_then(|()| std::fs::write(&installer, &bytes))
@@ -128,7 +129,7 @@ impl Drop for Handle {
 
 /// The texts of WinHTTP are not part of the system messages, so the number has to do.
 fn offline(error: &windows::core::Error) -> String {
-    format!("GitHub cannot be reached ({})", error.code().0 & 0xFFFF)
+    fill("GitHub cannot be reached ({})", &[&(error.code().0 & 0xFFFF)])
 }
 
 /// Loads something over HTTPS. `step` hears how many bytes are there.
@@ -164,7 +165,7 @@ fn fetch(address: &str, most: usize, step: &dyn Fn(usize)) -> Result<Vec<u8>, St
         let buffer = Some((&raw mut code).cast());
         WinHttpQueryHeaders(request.0, what, nothing, buffer, &mut size, std::ptr::null_mut()).map_err(failed)?;
         if code != 200 {
-            return Err(format!("GitHub answered with error {code}. Please try again later"));
+            return Err(fill("GitHub answered with error {}. Please try again later", &[&code]));
         }
         let mut bytes = Vec::new();
         let mut part = vec![0u8; 64 << 10];
@@ -176,7 +177,7 @@ fn fetch(address: &str, most: usize, step: &dyn Fn(usize)) -> Result<Vec<u8>, St
             }
             bytes.extend_from_slice(&part[..read as usize]);
             if bytes.len() > most {
-                return Err("GitHub sent more than expected".into());
+                return Err(tr("GitHub sent more than expected").into());
             }
             step(bytes.len());
         }

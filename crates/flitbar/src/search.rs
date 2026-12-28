@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use flitbar_core::features::{Feature, Features};
 use flitbar_core::history::History;
+use flitbar_core::language::{fill, tr};
 use flitbar_core::matching::{Query, Scorer};
 use flitbar_core::projects::Project;
 use flitbar_core::settings::{Look, Start};
@@ -128,15 +129,15 @@ impl Row {
     /// What Enter does while Ctrl or Shift is held.
     pub fn hint_with(&self, ctrl: bool, shift: bool) -> &'static str {
         match self.action {
-            Action::Repository(_) if ctrl => "Open in terminal",
-            Action::Repository(_) if shift => "Open folder",
-            Action::File { folder: true, .. } if ctrl => "Open in terminal",
-            Action::File { folder: false, .. } if ctrl => "Copy path",
-            Action::File { .. } if shift => "Show in Explorer",
-            Action::Window(_) if ctrl => "Put left",
-            Action::Window(_) if shift => "Put right",
-            Action::Paste(_) if ctrl => "Copy",
-            Action::App(_) if ctrl && shift => "Run as administrator",
+            Action::Repository(_) if ctrl => tr("Open in terminal"),
+            Action::Repository(_) if shift => tr("Open folder"),
+            Action::File { folder: true, .. } if ctrl => tr("Open in terminal"),
+            Action::File { folder: false, .. } if ctrl => tr("Copy path"),
+            Action::File { .. } if shift => tr("Show in Explorer"),
+            Action::Window(_) if ctrl => tr("Put left"),
+            Action::Window(_) if shift => tr("Put right"),
+            Action::Paste(_) if ctrl => tr("Copy"),
+            Action::App(_) if ctrl && shift => tr("Run as administrator"),
             _ => self.hint,
         }
     }
@@ -187,7 +188,7 @@ impl Search {
             windows: Vec::new(),
             clips: Clips::default(),
             projects: HashMap::new(),
-            repository_hint: "Open",
+            repository_hint: tr("Open"),
             scorer: Scorer::default(),
         }
     }
@@ -213,7 +214,7 @@ impl Search {
             return clips;
         }
         if let Some(result) = calc::evaluate(text).filter(|_| self.features.has(Feature::Calculator)) {
-            rows.push(Row::new(result.clone(), text, "Copy", CALCULATOR, Action::Copy(result)));
+            rows.push(Row::new(result.clone(), text, tr("Copy"), CALCULATOR, Action::Copy(result)));
         }
         if self.features.has(Feature::Convert) {
             rows.extend(converted(text, now));
@@ -228,10 +229,10 @@ impl Search {
         let room = limit.saturating_sub(rows.len() + usize::from(web));
         rows.extend(files.into_iter().take(room));
         if web {
-            let title = format!("Search the web for \u{201C}{text}\u{201D}");
-            rows.push(Row::new(title, "", "Open browser", GLOBE, Action::Web(text.to_owned())));
+            let title = fill("Search the web for \u{201C}{}\u{201D}", &[&text]);
+            rows.push(Row::new(title, "", tr("Open browser"), GLOBE, Action::Web(text.to_owned())));
         } else if rows.is_empty() {
-            rows.push(Row::note("Nothing found"));
+            rows.push(Row::note(tr("Nothing found")));
         }
         rows.truncate(limit);
         rows
@@ -251,26 +252,33 @@ impl Search {
             }
         }
         for tool in self.tools().collect::<Vec<_>>() {
-            if let Some(score) = self.scorer.score(&query, tool.name()).max(self.scorer.score(&query, tool.words())) {
+            if let Some(score) = self.scorer.score(&query, tr(tool.name())).max(self.scorer.score(&query, tool.words()))
+            {
                 // Whoever selects something first most likely means that.
                 found.push((score, 60, tool_row(tool)));
             }
         }
         for (name, words, command) in COMMANDS {
+            let name = tr(name);
             // Commands need a real hint of their name, or "s" would list half of them.
             if text.chars().count() >= 3
                 && let Some(score) = self.scorer.score(&query, name).max(self.scorer.score(&query, words))
             {
-                found.push((score, -40, Row::new(name.into(), "Flitbar", "Run", GEAR, Action::Run(command))));
+                found.push((score, -40, Row::new(name.into(), "Flitbar", tr("Run"), GEAR, Action::Run(command))));
             }
         }
         for (name, words, icon, task) in TASKS {
+            let (english, name) = (name, tr(name));
             if text.chars().count() >= 2
                 && self.features.has(Feature::Windows)
-                && let Some(score) = self.scorer.score(&query, name).max(self.scorer.score(&query, words))
+                && let Some(score) =
+                    [name, words, english].into_iter().filter_map(|known| self.scorer.score(&query, known)).max()
             {
-                let (detail, hint) =
-                    if let Task::Page(_) = task { ("Windows settings", "Open") } else { ("Windows", "Run") };
+                let (detail, hint) = if let Task::Page(_) = task {
+                    (tr("Windows settings"), tr("Open"))
+                } else {
+                    ("Windows", tr("Run"))
+                };
                 found.push((score, -20, Row::new(name.into(), detail, hint, Icon::Glyph(icon), Action::System(task))));
             }
         }
@@ -314,14 +322,14 @@ impl Search {
             return None;
         }
         if !self.features.has(Feature::Clipboard) {
-            let title = "Remember what you copy".to_owned();
-            let detail = "Only until Flitbar ends, never on the disk";
-            return Some(vec![Row::new(title, detail, "Switch on", CLIPBOARD, Action::Enable(Feature::Clipboard))]);
+            let title = tr("Remember what you copy").to_owned();
+            let detail = tr("Only until Flitbar ends, never on the disk");
+            return Some(vec![Row::new(title, detail, tr("Switch on"), CLIPBOARD, Action::Enable(Feature::Clipboard))]);
         }
         let rows: Vec<Row> = self.clips.find(words).take(limit).map(|clip| clip_row(clip)).collect();
         match (rows.is_empty(), words.is_empty()) {
             (false, _) => Some(rows),
-            (true, true) => Some(vec![Row::note("Copy some text, and it appears here")]),
+            (true, true) => Some(vec![Row::note(tr("Copy some text, and it appears here"))]),
             // It may be the name of an app.
             (true, false) => None,
         }
@@ -344,7 +352,7 @@ impl Search {
                 None => String::new(),
             };
             let action = Action::Start { path: entry.target.clone(), command: command.clone() };
-            found.push((score, Row::new(format!("Start {}", entry.name), command, "Run", PLAY, action)));
+            found.push((score, Row::new(fill("Start {}", &[&entry.name]), command, tr("Run"), PLAY, action)));
         }
         found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
         found.into_iter().take(3).map(|(_, row)| row).collect()
@@ -363,7 +371,7 @@ impl Search {
         let rows = hits.into_iter().map(|(_, hit)| {
             let name = hit.path.rsplit('\\').next().unwrap_or(&hit.path);
             let action = Action::File { path: hit.path.clone(), folder: hit.folder };
-            let mut row = Row::new(name.to_owned(), short_path(&hit.path), "Open", Icon::Shell, action);
+            let mut row = Row::new(name.to_owned(), short_path(&hit.path), tr("Open"), Icon::Shell, action);
             row.positions = word_positions(name, text);
             row
         });
@@ -381,7 +389,7 @@ impl Search {
 
     fn entry_row(&self, entry: &Entry) -> Row {
         let (detail, hint, action) = match entry.kind {
-            Kind::App => ("App".to_owned(), "Open", Action::App(entry.target.clone())),
+            Kind::App => (tr("App").to_owned(), tr("Open"), Action::App(entry.target.clone())),
             Kind::Repository => {
                 let state = self.projects.get(&entry.target).map(Project::describe).filter(|state| !state.is_empty());
                 (
@@ -407,37 +415,37 @@ fn tool_row(tool: Tool) -> Row {
         Tool::Blockers => '\u{E72E}',
     });
     let hint = match tool {
-        Tool::CopyPath => "Copy",
-        Tool::Shelf => "Keep",
-        Tool::Blockers => "Look",
-        _ => "Create",
+        Tool::CopyPath => tr("Copy"),
+        Tool::Shelf => tr("Keep"),
+        Tool::Blockers => tr("Check"),
+        _ => tr("Create"),
     };
-    Row::new(tool.name().into(), tool.detail(), hint, icon, Action::Tool(tool))
+    Row::new(tr(tool.name()).into(), tr(tool.detail()), hint, icon, Action::Tool(tool))
 }
 
 fn window_row(open: &Open) -> Row {
     let app = open.app();
-    let detail = if app.is_empty() { "Window".to_owned() } else { format!("Window of {app}") };
-    Row::new(open.title.clone(), detail, "Switch", Icon::Shell, Action::Window(open.clone()))
+    let detail = if app.is_empty() { tr("Window").to_owned() } else { fill("Window of {}", &[&app]) };
+    Row::new(open.title.clone(), detail, tr("Switch"), Icon::Shell, Action::Window(open.clone()))
 }
 
 fn clip_row(clip: &str) -> Row {
     let title: String = clip.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
     let lines = clip.trim().lines().count();
-    let detail = if lines > 1 { format!("{lines} lines") } else { String::new() };
-    Row::new(title, detail, "Paste", CLIPBOARD, Action::Paste(clip.to_owned()))
+    let detail = if lines > 1 { fill("{} lines", &[&lines]) } else { String::new() };
+    Row::new(title, detail, tr("Paste"), CLIPBOARD, Action::Paste(clip.to_owned()))
 }
 
 pub fn blocker_rows(found: Vec<Blocker>, limit: usize) -> Vec<Row> {
     if found.is_empty() {
-        return vec![Row::note("No program uses it")];
+        return vec![Row::note(tr("No program uses it"))];
     }
     let rows = found.into_iter().take(limit).map(|blocker| {
         let title = blocker.name.clone();
         if blocker.closable {
-            Row::new(title, "Uses it", "Close it", LOCK, Action::CloseProgram(blocker))
+            Row::new(title, tr("Uses it"), tr("Close it"), LOCK, Action::CloseProgram(blocker))
         } else {
-            Row::new(title, "Uses it, belongs to Windows", "", LOCK, Action::Nothing)
+            Row::new(title, tr("Uses it, belongs to Windows"), "", LOCK, Action::Nothing)
         }
     });
     rows.collect()
@@ -446,20 +454,20 @@ pub fn blocker_rows(found: Vec<Blocker>, limit: usize) -> Vec<Row> {
 fn converted(text: &str, now: u64) -> Vec<Row> {
     let row = |what: &str, result: String, icon| {
         let title = result.split_whitespace().collect::<Vec<_>>().join(" ");
-        Row::new(title, what, "Copy", icon, Action::Copy(result))
+        Row::new(title, what, tr("Copy"), icon, Action::Copy(result))
     };
     if let Some(rgb) = color::parse(text) {
         return color::forms(rgb).map(|(what, form)| row(what, form, Icon::Swatch(rgb))).into();
     }
     match text.split_once(' ').map(|(first, rest)| (first.to_lowercase(), rest)) {
-        None if ["uuid", "guid"].contains(&text.to_lowercase().as_str()) => vec![row("New UUID", uuid(), CODE)],
+        None if ["uuid", "guid"].contains(&text.to_lowercase().as_str()) => vec![row(tr("New UUID"), uuid(), CODE)],
         None if ["ts", "unix"].contains(&text.to_lowercase().as_str()) => {
-            vec![row("Seconds since 1970, now", now.to_string(), CODE)]
+            vec![row(tr("Seconds since 1970, now"), now.to_string(), CODE)]
         }
         Some((first, rest)) if ["sha256", "hash"].contains(&first.as_str()) => {
             vec![row("SHA-256", crate::update::sha256(rest.as_bytes()), CODE)]
         }
-        _ => convert::convert(text).into_iter().map(|(what, result)| row(what, result, CODE)).collect(),
+        _ => convert::convert(text).into_iter().map(|(what, result)| row(tr(what), result, CODE)).collect(),
     }
 }
 
@@ -509,15 +517,16 @@ fn port_rows(wanted: &str, limit: usize) -> Vec<Row> {
     // The exact port first, then what the user started, then Windows itself.
     found.sort_by_key(|(port, _, path)| (port.to_string() != wanted, path.is_none(), *port));
     if found.is_empty() {
-        let text = if wanted.is_empty() { "No open ports".into() } else { format!("Nothing listens on port {wanted}") };
+        let text =
+            if wanted.is_empty() { tr("No open ports").into() } else { fill("Nothing listens on port {}", &[&wanted]) };
         return vec![Row::note(text)];
     }
     let rows = found.into_iter().take(limit).map(|(port, id, path)| {
-        let name = path.as_deref().and_then(|path| path.rsplit('\\').next()).unwrap_or("System process");
+        let name = path.as_deref().and_then(|path| path.rsplit('\\').next()).unwrap_or(tr("System process"));
         let title = format!("{port}   {name}");
         // Processes we may not even look at belong to Windows or another user.
         if path.is_some() {
-            Row::new(title, format!("PID {id}"), "End process", NETWORK, Action::EndProcess { port, id })
+            Row::new(title, format!("PID {id}"), tr("End process"), NETWORK, Action::EndProcess { port, id })
         } else {
             Row::new(title, format!("PID {id}"), "", NETWORK, Action::Nothing)
         }
@@ -527,6 +536,8 @@ fn port_rows(wanted: &str, limit: usize) -> Vec<Row> {
 
 #[cfg(test)]
 mod tests {
+    use flitbar_core::language;
+
     use super::*;
 
     fn search() -> Search {
@@ -691,6 +702,13 @@ mod tests {
         let (one, two) = (uuid(), uuid());
         assert_ne!(one, two);
         assert!(one.len() == 36 && one.as_bytes()[14] == b'4' && b"89ab".contains(&one.as_bytes()[19]), "{one}");
+    }
+
+    #[test]
+    fn every_command_and_setting_is_translated() {
+        let names = COMMANDS.iter().map(|(name, ..)| *name).chain(TASKS.iter().map(|(name, ..)| *name));
+        let missing: Vec<_> = names.filter(|name| language::german(name).is_none()).collect();
+        assert_eq!(missing, Vec::<&str>::new());
     }
 
     #[test]

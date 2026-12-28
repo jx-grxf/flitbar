@@ -1,6 +1,7 @@
 //! What is on each page and where. No Windows calls, so it can be tested.
 
 use flitbar_core::features::{ALL, Feature};
+use flitbar_core::language::{self, Language, fill, tr};
 use flitbar_core::settings::{Look, Settings, Start};
 use flitbar_core::updates::{Channel, Status, Version};
 
@@ -44,6 +45,7 @@ pub enum Action {
     Start(Start),
     Autostart(bool),
     Tray(bool),
+    Language(Language),
     HideSearch(bool),
     SearchKeys(bool),
     RestartTaskbar,
@@ -267,7 +269,7 @@ impl Builder {
 
     fn hotkey(&mut self, facts: &Facts) {
         let keys = if facts.capturing {
-            vec!["Press the new keys".to_owned()]
+            vec![tr("Press the new keys").to_owned()]
         } else {
             facts.settings.hotkey.to_string().split('+').map(str::to_owned).collect()
         };
@@ -285,22 +287,22 @@ impl Builder {
     fn start(&mut self, start: Start) {
         let on = start == Start::Recent;
         let other = if on { Start::Bar } else { Start::Recent };
-        self.switch("Show what you use most", "Below the empty search bar", on, Action::Start(other));
+        self.switch(tr("Show what you use most"), tr("Below the empty search bar"), on, Action::Start(other));
     }
 
     fn drives(&mut self, facts: &Facts) {
         for drive in &facts.drives {
             let letter = drive.root.trim_end_matches('\\');
             let name = match drive.label.as_str() {
-                "" if drive.removable => format!("USB drive ({letter})"),
-                "" => format!("Local disk ({letter})"),
+                "" if drive.removable => fill("USB drive ({})", &[&letter]),
+                "" => fill("Local disk ({})", &[&letter]),
                 label => format!("{label} ({letter})"),
             };
             let detail = match drive.state.filter(|_| drive.on) {
                 Some(state) => describe(state),
-                None if drive.on => "Starts in a moment".into(),
-                None if drive.removable => "Can be unplugged, off unless you want it".into(),
-                None => "Not searched".into(),
+                None if drive.on => tr("Starts in a moment").into(),
+                None if drive.removable => tr("Can be unplugged, off unless you want it").into(),
+                None => tr("Not searched").into(),
             };
             self.switch(&name, &detail, drive.on, Action::Drive(drive.id.clone(), !drive.on));
         }
@@ -309,10 +311,10 @@ impl Builder {
 
 fn describe(state: State) -> String {
     match state {
-        State::Waiting => "Waiting for its turn".into(),
-        State::Scanning(found) => format!("Indexing, {} so far", thousands(found)),
-        State::Ready(count) => format!("{} files and folders", thousands(count)),
-        State::Unreadable => "Cannot be read".into(),
+        State::Waiting => tr("Waiting for its turn").into(),
+        State::Scanning(found) => fill("Indexing, {} so far", &[&thousands(found)]),
+        State::Ready(count) => fill("{} files and folders", &[&thousands(count)]),
+        State::Unreadable => tr("Cannot be read").into(),
     }
 }
 
@@ -321,7 +323,7 @@ fn thousands(number: usize) -> String {
     let mut text = String::new();
     for (index, digit) in digits.chars().enumerate() {
         if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            text.push(',');
+            text.push(if language::current() == Language::German { '.' } else { ',' });
         }
         text.push(digit);
     }
@@ -331,7 +333,7 @@ fn thousands(number: usize) -> String {
 /// One line about all drives together.
 fn status(facts: &Facts) -> Part {
     if !facts.settings.files.enabled {
-        return Part::Status { text: "File search is off".into(), busy: false };
+        return Part::Status { text: tr("File search is off").into(), busy: false };
     }
     let states: Vec<State> = facts.drives.iter().filter(|drive| drive.on).filter_map(|drive| drive.state).collect();
     let count = states.iter().map(|state| match state {
@@ -341,7 +343,7 @@ fn status(facts: &Facts) -> Part {
     let count = thousands(count.sum());
     let busy = states.is_empty() || states.iter().any(|state| matches!(state, State::Scanning(_) | State::Waiting));
     let text =
-        if busy { format!("Indexing, {count} so far") } else { format!("Up to date, {count} files and folders") };
+        if busy { fill("Indexing, {} so far", &[&count]) } else { fill("Up to date, {} files and folders", &[&count]) };
     Part::Status { text, busy }
 }
 
@@ -355,27 +357,27 @@ pub fn items(facts: &Facts) -> Vec<Item> {
 fn welcome(facts: &Facts, step: usize) -> Vec<Item> {
     const MARGIN: f32 = 110.0;
     let mut page = Builder { items: Vec::new(), left: MARGIN, width: WIDTH - 2.0 * MARGIN, top: 56.0, scrolls: false };
-    let mut next = "Next";
+    let mut next = tr("Next");
     match facts.page {
         Page::Hello => {
             page.add(104.0, 18.0, Part::Logo, None);
-            page.title("Welcome to Flitbar", true);
-            page.text("Apps, files and projects, a few letters away.", 1, true);
+            page.title(tr("Welcome to Flitbar"), true);
+            page.text(tr("Apps, files and projects, a few letters away."), 1, true);
             page.top += 14.0;
-            page.text("Press these keys anywhere to open it. Click them to choose others.", 1, true);
+            page.text(tr("Press these keys anywhere to open it. Click them to choose others."), 1, true);
             page.hotkey(facts);
         }
         Page::ChooseLook => {
-            page.title("Choose your look", true);
-            page.text("You can change it at any time in the settings.", 1, true);
+            page.title(tr("Choose your look"), true);
+            page.text(tr("You can change it at any time in the settings."), 1, true);
             page.top += 14.0;
             page.looks(facts.settings.look);
             page.start(facts.settings.start);
         }
         Page::ChooseFiles => {
-            page.title("Find your files too?", true);
+            page.title(tr("Find your files too?"), true);
             page.text(
-                "Flitbar remembers the names of your files, not what is in them.\nEverything stays on this PC.",
+                tr("Flitbar remembers the names of your files, not what is in them.\nEverything stays on this PC."),
                 2,
                 true,
             );
@@ -392,26 +394,27 @@ fn welcome(facts: &Facts, step: usize) -> Vec<Item> {
                     detail: detail.into(),
                     selected: false,
                 };
-                let now = choice('\u{E945}', "Index now", "Uses the full speed of your PC for a moment");
+                let now = choice('\u{E945}', tr("Index now"), tr("Uses the full speed of your PC for a moment"));
                 page.add(68.0, 10.0, now, Some(Action::Index { quietly: false }));
-                let quietly = choice('\u{E708}', "Index in the background", "Takes longer, you will not notice it");
+                let quietly =
+                    choice('\u{E708}', tr("Index in the background"), tr("Takes longer, you will not notice it"));
                 page.add(68.0, 10.0, quietly, Some(Action::Index { quietly: true }));
-                let later = choice('\u{E823}', "Not now", "You can switch it on later in the settings");
+                let later = choice('\u{E823}', tr("Not now"), tr("You can switch it on later in the settings"));
                 page.add(68.0, 10.0, later, Some(Action::Go(Page::Ready)));
-                next = "Skip";
+                next = tr("Skip");
             }
         }
         _ => {
             page.top -= 20.0;
             page.add(STAGE, 16.0, Part::Stage(facts.shown), None);
-            page.title("You are ready", true);
-            let text = format!("Press {} and type the first letters of what you want.", facts.settings.hotkey);
+            page.title(tr("You are ready"), true);
+            let text = fill("Press {} and type the first letters of what you want.", &[&facts.settings.hotkey]);
             page.text(&text, 1, true);
             page.add(44.0, 12.0, status(facts), None);
-            let detail = "So it is there when you need it";
-            page.switch("Start with Windows", detail, facts.autostart, Action::Autostart(!facts.autostart));
-            page.text("Type \u{201C}settings\u{201D} in Flitbar to come back here.", 1, true);
-            next = "Open Flitbar";
+            let detail = tr("So it is there when you need it");
+            page.switch(tr("Start with Windows"), detail, facts.autostart, Action::Autostart(!facts.autostart));
+            page.text(tr("Type \u{201C}settings\u{201D} in Flitbar to come back here."), 1, true);
+            next = tr("Open Flitbar");
         }
     }
     let mut items = page;
@@ -421,7 +424,11 @@ fn welcome(facts: &Facts, step: usize) -> Vec<Item> {
     let part = Part::Dots { step, of: STEPS.len() };
     items.items.push(Item { area: dots, part, action: None, scrolls: false });
     if step > 0 {
-        items.at(button(32.0, 100.0), Part::Button { text: "Back".into(), main: false }, Action::Go(STEPS[step - 1]));
+        items.at(
+            button(32.0, 100.0),
+            Part::Button { text: tr("Back").into(), main: false },
+            Action::Go(STEPS[step - 1]),
+        );
     }
     let action = STEPS.get(step + 1).map_or(Action::Finish, |&page| Action::Go(page));
     items.at(button(WIDTH - 172.0, 140.0), Part::Button { text: next.into(), main: true }, action);
@@ -431,12 +438,12 @@ fn welcome(facts: &Facts, step: usize) -> Vec<Item> {
 fn settings(facts: &Facts) -> Vec<Item> {
     let mut tabs = Builder { items: Vec::new(), left: 14.0, width: SIDE - 28.0, top: 22.0, scrolls: false };
     for (page, icon, text) in [
-        (Page::General, '\u{E713}', "General"),
-        (Page::Features, '\u{E945}', "Features"),
-        (Page::Look, '\u{E790}', "Look"),
-        (Page::Files, '\u{E8B7}', "Files"),
-        (Page::Taskbar, '\u{E90E}', "Taskbar"),
-        (Page::About, '\u{E946}', "About"),
+        (Page::General, '\u{E713}', tr("General")),
+        (Page::Features, '\u{E945}', tr("Features")),
+        (Page::Look, '\u{E790}', tr("Look")),
+        (Page::Files, '\u{E8B7}', tr("Files")),
+        (Page::Taskbar, '\u{E90E}', tr("Taskbar")),
+        (Page::About, '\u{E946}', tr("About")),
     ] {
         let part = Part::Tab { icon, text: text.into(), selected: page == facts.page };
         tabs.add(40.0, 4.0, part, Some(Action::Go(page)));
@@ -445,28 +452,39 @@ fn settings(facts: &Facts) -> Vec<Item> {
     let mut page = Builder { items: tabs.items, left, width: WIDTH - left - 32.0, top: 22.0, scrolls: true };
     match facts.page {
         Page::Look => {
-            page.title("Look", false);
+            page.title(tr("Look"), false);
             page.looks(facts.settings.look);
             page.start(facts.settings.start);
-            page.text("Light or dark follows the Windows setting.", 1, false);
+            page.text(tr("Light or dark follows the Windows setting."), 1, false);
         }
         Page::Features => features(&mut page, facts),
         Page::Files => files(&mut page, facts),
         Page::Taskbar => taskbar(&mut page, facts),
         Page::About => about(&mut page, facts),
         _ => {
-            page.title("General", false);
-            page.heading("Hotkey");
+            page.title(tr("General"), false);
+            page.heading(tr("Hotkey"));
             page.hotkey(facts);
-            page.heading("Start");
-            let detail = "So it is there when you need it";
-            page.switch("Start with Windows", detail, facts.autostart, Action::Autostart(!facts.autostart));
-            let detail = "Next to the clock. Windows may hide it behind the arrow";
-            page.switch("Show an icon", detail, facts.settings.tray, Action::Tray(!facts.settings.tray));
-            page.heading("For developers");
+            page.heading(tr("Start"));
+            let detail = tr("So it is there when you need it");
+            page.switch(tr("Start with Windows"), detail, facts.autostart, Action::Autostart(!facts.autostart));
+            let detail = tr("Next to the clock. Windows may hide it behind the arrow");
+            page.switch(tr("Show an icon"), detail, facts.settings.tray, Action::Tray(!facts.settings.tray));
+            page.heading(tr("Language"));
+            let own = language::current();
+            // Each in its own language, for whoever ended up in the wrong one.
+            let choice = |icon, text: &str, language| {
+                let part = Part::Choice { icon, text: text.into(), detail: String::new(), selected: own == language };
+                (part, Some(Action::Language(language)))
+            };
+            let languages =
+                vec![choice('\u{E774}', "Deutsch", Language::German), choice('\u{E774}', "English", Language::English)];
+            page.row(48.0, 8.0, languages);
+            page.heading(tr("For developers"));
             let editor =
-                facts.settings.editor.as_deref().unwrap_or("Projects open in VS Code. Set another editor here");
-            let part = Part::Line { text: "Settings file".into(), detail: editor.into(), button: "Edit".into() };
+                facts.settings.editor.as_deref().unwrap_or(tr("Projects open in VS Code. Set another editor here"));
+            let part =
+                Part::Line { text: tr("Settings file").into(), detail: editor.into(), button: tr("Edit").into() };
             page.add(56.0, 8.0, part, Some(Action::OpenFile));
         }
     }
@@ -474,27 +492,27 @@ fn settings(facts: &Facts) -> Vec<Item> {
 }
 
 fn taskbar(page: &mut Builder, facts: &Facts) {
-    page.title("Taskbar", false);
-    page.heading("Windows search");
-    let detail = "Makes room for Flitbar. Off brings it back";
-    page.switch("Hide its button", detail, facts.search_hidden, Action::HideSearch(!facts.search_hidden));
-    let detail = "Win+Shift+S for screenshots then needs a running Flitbar too";
-    page.switch("Win+S opens Flitbar", detail, facts.search_keys, Action::SearchKeys(!facts.search_keys));
+    page.title(tr("Taskbar"), false);
+    page.heading(tr("Windows search"));
+    let detail = tr("Makes room for Flitbar. Off brings it back");
+    page.switch(tr("Hide its button"), detail, facts.search_hidden, Action::HideSearch(!facts.search_hidden));
+    let detail = tr("Win+Shift+S for screenshots then needs a running Flitbar too");
+    page.switch(tr("Win+S opens Flitbar"), detail, facts.search_keys, Action::SearchKeys(!facts.search_keys));
     if facts.restart {
         let part = Part::Line {
-            text: "Win+S changes when the taskbar restarts".into(),
-            detail: "It is gone for a moment and folder windows may close. Or sign out later".into(),
-            button: "Restart".into(),
+            text: tr("Win+S changes when the taskbar restarts").into(),
+            detail: tr("It is gone for a moment and folder windows may close. Or sign out later").into(),
+            button: tr("Restart").into(),
         };
         page.add(56.0, 8.0, part, Some(Action::RestartTaskbar));
     }
     if let Some(problem) = &facts.problem {
         page.add(20.0, 8.0, Part::Problem(problem.clone()), None);
     }
-    page.heading("Flitbar in the taskbar");
+    page.heading(tr("Flitbar in the taskbar"));
     page.text(
-        "Right click the Flitbar icon in the taskbar now and choose \u{201C}Pin to taskbar\u{201D}.\nWindows leaves \
-         that to you. From then on one click opens the search.",
+        tr("Right click the Flitbar icon in the taskbar now and choose \u{201C}Pin to taskbar\u{201D}.\nWindows leaves \
+         that to you. From then on one click opens the search."),
         2,
         false,
     );
@@ -515,15 +533,15 @@ fn features(page: &mut Builder, facts: &Facts) {
         let end = 72.0;
         let part = Part::Feature {
             icon: demo.icon,
-            text: demo.name.into(),
-            detail: demo.detail.into(),
+            text: tr(demo.name).into(),
+            detail: tr(demo.detail).into(),
             selected: feature == facts.shown,
             on,
         };
         let area = Area { left, top, width: width - end, height };
         page.items.push(Item { area, part, action: Some(Action::Show(feature)), scrolls: true });
         let area = Area { left: left + width - end, top, width: end, height };
-        let part = Part::Toggle { text: demo.name.into(), on };
+        let part = Part::Toggle { text: tr(demo.name).into(), on };
         page.items.push(Item { area, part, action: Some(Action::Feature(feature, !on)), scrolls: true });
         page.top += height + 6.0;
     }
@@ -533,7 +551,7 @@ fn about(page: &mut Builder, facts: &Facts) {
     let channel = facts.settings.updates.channel.unwrap_or(facts.version.channel());
     page.add(88.0, 6.0, Part::Logo, None);
     page.title("Flitbar", true);
-    let kind = if facts.version.is_beta() { "Beta" } else { "Stable" };
+    let kind = if facts.version.is_beta() { tr("Beta") } else { tr("Stable") };
     page.text(&format!("Version {}  \u{00B7}  {kind}", facts.version), 1, true);
     page.top += 4.0;
 
@@ -542,21 +560,21 @@ fn about(page: &mut Builder, facts: &Facts) {
     let busy = |text: &str| Part::Status { text: text.into(), busy: true };
     let (part, action) = match &facts.update {
         Status::Unknown => (
-            line("Updates".into(), "See if there is a newer version", "Check for updates"),
+            line(tr("Updates").into(), tr("See if there is a newer version"), tr("Check for updates")),
             Some(Action::LookForUpdate),
         ),
-        Status::Checking => (busy("Looking for updates"), None),
+        Status::Checking => (busy(tr("Looking for updates")), None),
         Status::Newest => {
-            let detail = if channel == Channel::Beta { "Beta channel" } else { "Stable channel" };
-            (line("You have the newest version".into(), detail, "Check again"), Some(Action::LookForUpdate))
+            let detail = if channel == Channel::Beta { tr("Beta channel") } else { tr("Stable channel") };
+            (line(tr("You have the newest version").into(), detail, tr("Check again")), Some(Action::LookForUpdate))
         }
         Status::Ready(release) => {
-            let detail = format!("{} MB. Flitbar restarts by itself", (release.size >> 20).max(1));
-            (line(format!("Flitbar {} is here", release.version), &detail, "Update now"), Some(Action::Update))
+            let detail = fill("{} MB. Flitbar restarts by itself", &[&(release.size >> 20).max(1)]);
+            (line(fill("Flitbar {} is here", &[&release.version]), &detail, tr("Update now")), Some(Action::Update))
         }
-        Status::Loading => (busy("Getting the new version"), None),
+        Status::Loading => (busy(tr("Getting the new version")), None),
         Status::Failed(message) => {
-            (line("That did not work".into(), message, "Try again"), Some(Action::LookForUpdate))
+            (line(tr("That did not work").into(), message, tr("Try again")), Some(Action::LookForUpdate))
         }
     };
     page.add(56.0, 10.0, part, action);
@@ -568,13 +586,13 @@ fn about(page: &mut Builder, facts: &Facts) {
         58.0,
         10.0,
         vec![
-            choice('\u{E73E}', "Stable", "Tested, for everyone", Channel::Stable),
-            choice('\u{E945}', "Beta", "New things first", Channel::Beta),
+            choice('\u{E73E}', tr("Stable"), tr("Tested, for everyone"), Channel::Stable),
+            choice('\u{E945}', tr("Beta"), tr("New things first"), Channel::Beta),
         ],
     );
     let daily = facts.settings.updates.daily;
-    let detail = "Once a day. Nothing is installed without your click";
-    page.switch("Look for updates", detail, daily, Action::Daily(!daily));
+    let detail = tr("Once a day. Nothing is installed without your click");
+    page.switch(tr("Look for updates"), detail, daily, Action::Daily(!daily));
     page.top += 2.0;
     let tile = |icon, text: &str, action| (Part::Tile { icon, text: text.into() }, Some(action));
     page.row(
@@ -582,29 +600,29 @@ fn about(page: &mut Builder, facts: &Facts) {
         10.0,
         vec![
             tile('\u{E943}', "GitHub", Action::OpenProject),
-            tile('\u{EBE8}', "Report a bug", Action::ReportBug),
-            tile('\u{E789}', "What's new", Action::WhatsNew),
-            tile('\u{E76E}', "Welcome", Action::Go(Page::Hello)),
+            tile('\u{EBE8}', tr("Report a bug"), Action::ReportBug),
+            tile('\u{E789}', tr("What's new"), Action::WhatsNew),
+            tile('\u{E76E}', tr("Welcome"), Action::Go(Page::Hello)),
         ],
     );
-    page.text("No tracking, no account. Open source under the MIT license.", 1, true);
+    page.text(tr("No tracking, no account. Open source under the MIT license."), 1, true);
 }
 
 fn files(page: &mut Builder, facts: &Facts) {
     let files = &facts.settings.files;
-    page.title("Files", false);
+    page.title(tr("Files"), false);
     let action = if files.enabled { Action::NoFiles } else { Action::Index { quietly: false } };
-    page.switch("Search files", "Names only, and they stay on this PC", files.enabled, action);
+    page.switch(tr("Search files"), tr("Names only, and they stay on this PC"), files.enabled, action);
     if !files.enabled {
         return;
     }
     page.add(44.0, 8.0, status(facts), Some(Action::Rebuild));
-    page.heading("Drives");
+    page.heading(tr("Drives"));
     page.drives(facts);
-    page.heading("Left out");
-    page.text("Folders with these names or paths are never searched.", 1, false);
+    page.heading(tr("Left out"));
+    page.text(tr("Folders with these names or paths are never searched."), 1, false);
     for entry in &files.exclude {
-        let part = Part::Line { text: entry.clone(), detail: String::new(), button: "Remove".into() };
+        let part = Part::Line { text: entry.clone(), detail: String::new(), button: tr("Remove").into() };
         page.add(42.0, 6.0, part, Some(Action::Include(entry.clone())));
     }
     page.top += 4.0;
@@ -613,8 +631,8 @@ fn files(page: &mut Builder, facts: &Facts) {
         38.0,
         16.0,
         vec![
-            (button("Leave out a folder\u{2026}"), Some(Action::AddFolder)),
-            (button("Back to the default list"), Some(Action::DefaultExclusions)),
+            (button(tr("Leave out a folder\u{2026}")), Some(Action::AddFolder)),
+            (button(tr("Back to the default list")), Some(Action::DefaultExclusions)),
         ],
     );
 }

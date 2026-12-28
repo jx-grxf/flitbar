@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+use flitbar_core::language::{fill, tr};
 use flitbar_core::motion::Motion;
 use flitbar_core::settings::Look;
 use flitbar_core::tools::{Item, split};
@@ -933,8 +934,8 @@ impl Card {
             let right = WIDTH - PAD;
             let side = match &job.state {
                 State::Running if job.total == 100 => format!("{} %", job.done),
-                State::Running if job.total > 1 => format!("{} of {}", job.done, job.total),
-                State::Done(_) => "Done".to_owned(),
+                State::Running if job.total > 1 => fill("{} of {}", &[&job.done, &job.total]),
+                State::Done(_) => tr("Done").to_owned(),
                 _ => String::new(),
             };
             let side = canvas.layout(&side, &face.detail, 100.0, 32.0)?;
@@ -955,10 +956,10 @@ impl Card {
             if let State::Offer(..) = &job.state {
                 let over = self.hover == Spot::Job(index);
                 let middle = WIDTH / 2.0;
-                for (text, left, right, chosen) in
-                    [("Update now", PAD, middle - 4.0, !self.right), ("Later", middle + 4.0, right, self.right)]
+                for (strong, left, right, chosen) in
+                    [(true, PAD, middle - 4.0, !self.right), (false, middle + 4.0, right, self.right)]
                 {
-                    let strong = text != "Later";
+                    let text = if strong { tr("Update now") } else { tr("Later") };
                     let back = match (strong, over && chosen) {
                         (true, true) => theme.accent,
                         (true, false) | (false, true) => theme.selection,
@@ -998,7 +999,7 @@ impl Card {
         if plan.jobs > 0 {
             face.canvas.fill(0.0, top, WIDTH, top + 1.0, 0.0, theme.line);
         }
-        let head = face.canvas.layout("Shelf", &face.title, 120.0, HEAD)?;
+        let head = face.canvas.layout(tr("Shelf"), &face.title, 120.0, HEAD)?;
         face.canvas.text_at(&head, PAD, top, theme.text);
         if plan.items > 0 {
             let count = face.canvas.layout(&plan.items.to_string(), &face.detail, 60.0, HEAD)?;
@@ -1012,7 +1013,7 @@ impl Card {
         if plan.items == 0 {
             let area = D2D_RECT_F { left: PAD, top, right: WIDTH - PAD, bottom: top + EMPTY - 6.0 };
             face.canvas.outline(area, 8.0, 1.0, theme.line);
-            let text = face.canvas.layout("Drop files here", &face.title, 200.0, EMPTY - 6.0)?;
+            let text = face.canvas.layout(tr("Drop files here"), &face.title, 200.0, EMPTY - 6.0)?;
             face.canvas.text_at(&text, (WIDTH - width(&text)?) / 2.0, top, theme.muted);
         }
         let first = self.first_shown();
@@ -1050,7 +1051,7 @@ impl Card {
                 6.0,
                 if over { theme.selection } else { theme.line },
             );
-            let text = face.canvas.layout(&format!("Drag all {}", plan.items), &face.title, 200.0, ALL - 6.0)?;
+            let text = face.canvas.layout(&fill("Drag all {}", &[&plan.items]), &face.title, 200.0, ALL - 6.0)?;
             let color = if over { theme.accent } else { theme.text };
             face.canvas.text_at(&text, (WIDTH - width(&text)?) / 2.0, top, color);
         }

@@ -6,6 +6,7 @@ use std::os::windows::fs::MetadataExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use flitbar_core::language::tr;
 use flitbar_core::tools::extension;
 use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
 use windows::Storage::StorageFile;
@@ -70,13 +71,13 @@ pub fn load(number: u64, path: &str, size: i32) -> Option<Content> {
 }
 
 fn look(path: &str, size: i32, pdf: bool) -> Content {
-    let Ok(about) = std::fs::metadata(path) else { return Content::Nothing("This file cannot be read") };
+    let Ok(about) = std::fs::metadata(path) else { return Content::Nothing(tr("This file cannot be read")) };
     if about.is_dir() {
         return folder(path);
     }
     // Reading it would download it.
     if about.file_attributes() & (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0 | FILE_ATTRIBUTE_OFFLINE.0) != 0 {
-        return Content::Nothing("This file is only in the cloud");
+        return Content::Nothing(tr("This file is only in the cloud"));
     }
     if pdf && let Ok(page) = first_page(path, size) {
         return Content::Picture(page);
@@ -86,12 +87,12 @@ fn look(path: &str, size: i32, pdf: bool) -> Content {
     }
     match catalog::thumbnail(path, size) {
         Ok(pixels) => Content::Picture(pixels),
-        Err(_) => Content::Nothing("No preview for this kind of file"),
+        Err(_) => Content::Nothing(tr("No preview for this kind of file")),
     }
 }
 
 fn folder(path: &str) -> Content {
-    let Ok(entries) = std::fs::read_dir(path) else { return Content::Nothing("This folder cannot be read") };
+    let Ok(entries) = std::fs::read_dir(path) else { return Content::Nothing(tr("This folder cannot be read")) };
     let mut names: Vec<(bool, String)> = entries
         .flatten()
         .take(5000)
@@ -101,7 +102,7 @@ fn folder(path: &str) -> Content {
         })
         .collect();
     if names.is_empty() {
-        return Content::Nothing("This folder is empty");
+        return Content::Nothing(tr("This folder is empty"));
     }
     names.sort_by_cached_key(|(file, name)| (*file, name.to_lowercase()));
     let lines = names.into_iter().take(LINES).map(|(file, name)| if file { name } else { name + "\\" });

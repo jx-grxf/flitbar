@@ -5,12 +5,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flitbar_core::features::Feature;
 use flitbar_core::field::{Move, TextField};
+use flitbar_core::language::{self, Language, fill, tr};
 use flitbar_core::motion::Motion;
 use flitbar_core::settings::{Hotkey, Settings};
 use flitbar_core::tools::{Tool, describe};
 use flitbar_core::updates::Status;
 use flitbar_index::{FileQuery, Speed};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Graphics::Dwm::{
     DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmFlush,
@@ -18,6 +20,7 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemServices::LANG_GERMAN;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -129,6 +132,8 @@ struct Moving {
     open: Motion,
     height: Motion,
     highlight: Motion,
+    /// From 0 when the rows appear to 1.
+    rows: Motion,
     last: Option<Instant>,
 }
 
@@ -144,11 +149,13 @@ pub fn run(bench: Option<Bench>) -> Result<()> {
     let window = create_window()?;
     // The benchmark must neither read nor change what the user has.
     let store = if bench.is_some() { None } else { Store::new() };
+    speak(None);
     let (mut settings, mut notice) = match store.as_ref().map(Store::load_settings) {
-        Some(Err(error)) => (Settings::default(), Some(format!("Settings: {error}"))),
+        Some(Err(error)) => (Settings::default(), Some(fill("Settings: {}", &[&error]))),
         Some(Ok(settings)) => (settings, None),
         None => (Settings::default(), None),
     };
+    speak(settings.language);
     // A file with a mistake must not be replaced by the defaults.
     let broken = notice.is_some();
     let (bench, driver) = match bench {
@@ -465,7 +472,8 @@ impl App {
     fn move_on(&mut self) -> bool {
         let motion = &mut self.motion;
         let appears = self.preview.as_ref().is_some_and(|preview| preview.shown.is_moving());
-        if !motion.open.is_moving() && !motion.height.is_moving() && !motion.highlight.is_moving() && !appears {
+        let moving = [motion.open, motion.height, motion.highlight, motion.rows].iter().any(Motion::is_moving);
+        if !moving && !appears {
             motion.last = None;
             return false;
         }
@@ -474,6 +482,7 @@ impl App {
         let seconds = motion.last.replace(now).map_or(0.008, |last| (now - last).as_secs_f32().min(0.035));
         let resized = motion.open.step(seconds, 0.045, 0.01) | motion.height.step(seconds, 0.045, 0.5);
         let appears = self.preview.as_mut().is_some_and(|preview| preview.shown.step(seconds, 0.06, 0.01));
+        let appears = appears | motion.rows.step(seconds, 0.05, 0.01);
         if motion.highlight.step(seconds, 0.03, 0.01) | appears {
             self.draw();
         }
@@ -495,7 +504,7 @@ impl App {
             windows_search::claim_keys(self.window, hotkey);
         }
         result.map_err(|_| {
-            format!("Another app uses {hotkey}. Type \u{201C}settings\u{201D} to choose a different hotkey")
+            fill("Another app uses {}. Type \u{201C}settings\u{201D} to choose a different hotkey", &[&hotkey])
         })
     }
 
@@ -663,7 +672,7 @@ impl App {
 
     fn update_flitbar(&mut self) {
         let Status::Ready(release) = update::status() else { return };
-        let title = format!("Getting Flitbar {}", release.version);
+        let title = fill("Getting Flitbar {}", &[&release.version]);
         if let Err(error) = card::work(self.settings.look, title, 100, move |step| update::install(&release, step)) {
             self.show();
             self.note(&error.message());
@@ -795,7 +804,7 @@ impl App {
                     }
                 }
                 Loaded::Update(release) => {
-                    let title = format!("Flitbar {} is here", release.version);
+                    let title = fill("Flitbar {} is here", &[&release.version]);
                     let _ = card::offer(self.settings.look, title, self.window, UPDATE);
                 }
                 Loaded::Failed(message) => {
@@ -827,7 +836,7 @@ impl App {
         self.settings_seen = changed;
         match store.load_settings() {
             Ok(settings) => self.apply(settings),
-            Err(error) => self.note(&format!("Settings: {error}")),
+            Err(error) => self.note(&fill("Settings: {}", &[&error])),
         }
     }
 
@@ -837,8 +846,9 @@ impl App {
         if let Some(files) = self.files.as_ref().filter(|_| settings.files != self.settings.files) {
             files.configure(&settings.files, Speed::Fast);
         }
-        self.search.repository_hint = open::repository_hint(settings.editor.as_deref());
         self.settings = settings;
+        speak(self.settings.language);
+        self.search.repository_hint = open::repository_hint(self.settings.editor.as_deref());
         self.use_features();
         self.metrics = Metrics::new(self.settings.look);
         self.theme = Theme::current(self.settings.look);
@@ -893,6 +903,12 @@ impl App {
     fn resize(&mut self) {
         let rows = if self.preview.is_some() { self.metrics.rows } else { self.rows.len() };
         let height = self.metrics.height(rows);
+        if rows == 0 || !self.visible || !self.motion.wanted {
+            // The next rows come in softly.
+            self.motion.rows.jump(if self.motion.wanted && self.visible { 0.0 } else { 1.0 });
+        } else {
+            self.motion.rows.go(1.0);
+        }
         if self.visible && self.motion.wanted {
             self.motion.height.go(height);
         } else {
@@ -962,7 +978,7 @@ impl App {
             let Some(renderer) = &mut self.renderer else { return };
             let (cursor, selection) = self.field.utf16();
             let selected = describe(&self.search.selection);
-            let placeholder = selected.map(|name| format!("What to do with {name}?"));
+            let placeholder = selected.map(|name| fill("What to do with {}?", &[&name]));
             let row = self.rows.get(self.selected);
             // The preview takes the place of the other rows.
             let only = self.preview.is_some().then_some(self.selected);
@@ -971,9 +987,9 @@ impl App {
                 placeholder: if let Some(placeholder) = &placeholder {
                     placeholder
                 } else if self.settings.files.enabled {
-                    "Search apps, projects and files"
+                    tr("Search apps, projects and files")
                 } else {
-                    "Search apps and projects"
+                    tr("Search apps and projects")
                 },
                 cursor,
                 selection,
@@ -981,6 +997,7 @@ impl App {
                 rows: only.map_or(&self.rows[..], |only| &self.rows[only..=only]),
                 selected: if only.is_some() { 0 } else { self.selected },
                 highlight: if only.is_some() { 0.0 } else { self.motion.highlight.value },
+                appear: self.motion.rows.value,
                 preview: self.preview.as_ref(),
                 gear: self.gear,
                 hint: row.map_or("", |row| row.hint_with(held(VK_CONTROL), held(VK_SHIFT))),
@@ -1132,16 +1149,16 @@ impl App {
                 let end = matches!(action, Action::EndProcess { .. });
                 let close = matches!(action, Action::CloseProgram(_));
                 self.rows[self.selected].hint = match (end, close) {
-                    (true, _) => "Press again to end it",
-                    (_, true) => "Press again to close it",
-                    _ => "Press again",
+                    (true, _) => tr("Press again to end it"),
+                    (_, true) => tr("Press again to close it"),
+                    _ => tr("Press again"),
                 };
                 self.armed = Some(action);
                 return self.draw();
             }
             Action::EndProcess { port, id } => {
                 let message = match ports::end_owner(port, id) {
-                    Ok(()) => format!("Ended the process on port {port}"),
+                    Ok(()) => fill("Ended the process on port {}", &[&port]),
                     Err(error) => format!("Port {port}: {error}"),
                 };
                 self.armed = None;
@@ -1179,7 +1196,7 @@ impl App {
                 settings.features.set(feature, true);
                 if let Some(store) = &self.store {
                     if let Err(error) = store.save_settings(&settings) {
-                        return self.note(&format!("Settings: {error}"));
+                        return self.note(&fill("Settings: {}", &[&error]));
                     }
                     self.settings_seen = store.settings_changed();
                 }
@@ -1187,7 +1204,7 @@ impl App {
             }
             Action::Tool(Tool::Blockers) => {
                 let paths: Vec<String> = self.search.selection.iter().map(|item| item.path.clone()).collect();
-                self.note("Asking Windows");
+                self.note(tr("Asking Windows"));
                 return self.send(move || Some(Loaded::Blockers(blockers::who(&paths))));
             }
             Action::Tool(Tool::CopyPath) => {
@@ -1202,7 +1219,7 @@ impl App {
                 let shown = if tool == Tool::Shelf {
                     card::put(look, items)
                 } else {
-                    let title = format!("{}: {}", tool.name(), describe(&items).unwrap_or_default());
+                    let title = format!("{}: {}", tr(tool.name()), describe(&items).unwrap_or_default());
                     card::work(look, title, items.len(), move |step| tools::run(tool, &items, step))
                 };
                 if let Err(error) = shown {
@@ -1290,13 +1307,13 @@ impl App {
                 };
                 files.rebuild();
                 self.field.clear();
-                return self.note("Reading your drives again. You can go on searching");
+                return self.note(tr("Reading your drives again. You can go on searching"));
             }
             Command::Autostart(on) => {
                 let message = match autostart::set(on) {
-                    Ok(()) if on => "Flitbar now starts with Windows".to_owned(),
-                    Ok(()) => "Flitbar no longer starts with Windows".to_owned(),
-                    Err(error) => format!("Start with Windows: {error}"),
+                    Ok(()) if on => tr("Flitbar now starts with Windows").to_owned(),
+                    Ok(()) => tr("Flitbar no longer starts with Windows").to_owned(),
+                    Err(error) => fill("Start with Windows: {}", &[&error]),
                 };
                 self.field.clear();
                 return self.note(&message);
@@ -1316,7 +1333,7 @@ impl App {
             if settings != self.settings
                 && let Err(error) = store.save_settings(&settings)
             {
-                return self.note(&format!("Settings: {error}"));
+                return self.note(&fill("Settings: {}", &[&error]));
             }
             self.settings_seen = store.settings_changed();
         }
@@ -1367,6 +1384,13 @@ fn held(key: VIRTUAL_KEY) -> bool {
 }
 
 /// Whether Enter has to be pressed twice.
+/// Uses the chosen language, or else the one of Windows.
+pub fn speak(chosen: Option<Language>) {
+    // SAFETY: only asks. The lower ten bits are the language, the others the country.
+    let german = unsafe { GetUserDefaultUILanguage() } & 0x3FF == LANG_GERMAN as u16;
+    language::choose(chosen.unwrap_or(if german { Language::German } else { Language::English }));
+}
+
 fn needs_confirmation(action: &Action) -> bool {
     match action {
         Action::EndProcess { .. } | Action::CloseProgram(_) => true,

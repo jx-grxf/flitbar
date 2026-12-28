@@ -1,5 +1,7 @@
 //! What Flitbar knows about a project folder.
 
+use crate::language::fill;
+
 /// The state of a repository and how its project is started.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Project {
@@ -29,8 +31,8 @@ impl Project {
 
     /// For example `main, 3 changed, 1 to push`.
     pub fn describe(&self) -> String {
-        let parts = [(self.changed, "changed"), (self.ahead, "to push"), (self.behind, "to pull")];
-        let parts = parts.iter().filter(|(count, _)| *count > 0).map(|(count, what)| format!("{count} {what}"));
+        let parts = [(self.changed, "{} changed"), (self.ahead, "{} to push"), (self.behind, "{} to pull")];
+        let parts = parts.iter().filter(|(count, _)| *count > 0).map(|(count, what)| fill(what, &[count]));
         let branch = Some(self.branch.clone()).filter(|branch| !branch.is_empty());
         branch.into_iter().chain(parts).collect::<Vec<_>>().join(", ")
     }

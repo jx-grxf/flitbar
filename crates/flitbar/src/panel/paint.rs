@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use flitbar_core::features::Feature;
+use flitbar_core::language::tr;
 use flitbar_core::motion::Motion;
 use flitbar_core::settings::Look;
 use windows::Win32::Foundation::HWND;
@@ -258,7 +259,7 @@ impl Painter {
                 let left = area.left + 50.0;
                 self.write(text, &self.label, Area { left, width: area.width - 60.0, ..*area }, theme.text)?;
                 if item.action.is_some() && !busy {
-                    let layout = self.canvas.layout("Index again", &self.detail, 120.0, area.height)?;
+                    let layout = self.canvas.layout(tr("Index again"), &self.detail, 120.0, area.height)?;
                     let left = area.left + area.width - PAD - width(&layout)?;
                     self.canvas.text_at(&layout, left, area.top, theme.accent);
                 }
@@ -307,9 +308,9 @@ impl Painter {
         self.canvas.fill(left, top, right, top + height, 8.0, theme.tint);
         self.canvas.outline(own, 8.0, 1.0, faint(theme.text, 0.16));
         self.canvas.magnifier(left + 24.0, top + BAR / 2.0, 7.0, theme.muted);
-        let typed: String = demo.query.chars().take(now.typed).collect();
+        let typed: String = tr(demo.query).chars().take(now.typed).collect();
         let (text, color) =
-            if typed.is_empty() { (demo.placeholder, theme.muted) } else { (typed.as_str(), theme.text) };
+            if typed.is_empty() { (tr(demo.placeholder), theme.muted) } else { (typed.as_str(), theme.text) };
         let line = Area { left: left + 46.0, top, width: right - left - 60.0, height: BAR };
         let end = self.write(text, &self.label, line, color)?;
         let caret = line.left + if typed.is_empty() { 0.0 } else { end + 1.0 };
@@ -335,12 +336,12 @@ impl Painter {
                     self.canvas.fill(left + 16.0, top + 10.0, left + 32.0, top + 26.0, 4.0, rgba(rgb, 1.0));
                 }
             }
-            let detail = self.canvas.layout(line.detail, &self.detail, 180.0, ROW - 2.0)?;
+            let detail = self.canvas.layout(tr(line.detail), &self.detail, 180.0, ROW - 2.0)?;
             let end = width(&detail)?;
             let color = if index == 0 { theme.accent } else { theme.muted };
             self.canvas.text_at(&detail, right - 16.0 - end, top, color);
             let title = row(left + 46.0, right - left - 76.0 - end);
-            self.write(line.title, &self.label, title, theme.text).map(drop)
+            self.write(tr(line.title), &self.label, title, theme.text).map(drop)
         });
         // SAFETY: matches the push above.
         unsafe { self.canvas.context.PopAxisAlignedClip() };
@@ -393,7 +394,7 @@ impl Painter {
             left += size + SPACE;
         }
         if !centered {
-            let layout = self.canvas.layout("Change", &self.detail, 120.0, area.height)?;
+            let layout = self.canvas.layout(tr("Change"), &self.detail, 120.0, area.height)?;
             let left = area.left + area.width - PAD - width(&layout)?;
             self.canvas.text_at(&layout, left, area.top, theme.accent);
         }
@@ -423,9 +424,9 @@ impl Painter {
             self.canvas.fill(left + 21.0, middle - 1.5, end, middle + 1.5, 1.5, faint(own.text, 0.7));
         }
         let (name, format) = match look {
-            Look::Glass => ("Glass", &self.key),
-            Look::Neutral => ("Windows colour", &self.key),
-            Look::Compact => ("Compact", &self.key),
+            Look::Glass => (tr("Glass"), &self.key),
+            Look::Neutral => (tr("Windows colour"), &self.key),
+            Look::Compact => (tr("Compact"), &self.key),
         };
         let name_area = Area { top: area.top + area.height - 36.0, height: 30.0, ..*area };
         self.write(name, format, name_area, if selected { theme.accent } else { theme.text })?;

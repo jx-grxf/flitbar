@@ -1,6 +1,7 @@
 //! The showcase: a small Flitbar that types and answers by itself, one scene per feature.
 
 use flitbar_core::features::{ALL, Feature};
+use flitbar_core::language::tr;
 
 pub enum Sign {
     Glyph(char),
@@ -166,7 +167,7 @@ pub struct Moment {
 
 impl Demo {
     fn typed_at(&self) -> f32 {
-        BEFORE + self.query.chars().count() as f32 * PER_LETTER
+        BEFORE + tr(self.query).chars().count() as f32 * PER_LETTER
     }
 
     pub fn length(&self) -> f32 {
@@ -176,7 +177,7 @@ impl Demo {
     pub fn at(&self, time: f32) -> Moment {
         let typed = ((time - BEFORE) / PER_LETTER).max(0.0) as usize;
         let rows = ((time - self.typed_at()) / APPEAR).clamp(0.0, 1.0);
-        Moment { typed: typed.min(self.query.chars().count()), rows: 1.0 - (1.0 - rows).powi(3) }
+        Moment { typed: typed.min(tr(self.query).chars().count()), rows: 1.0 - (1.0 - rows).powi(3) }
     }
 
     /// Whether anything changes at that time, so the rest needs no drawing.
@@ -192,6 +193,8 @@ pub fn next(feature: Feature) -> Feature {
 
 #[cfg(test)]
 mod tests {
+    use flitbar_core::language;
+
     use super::*;
 
     #[test]
@@ -203,6 +206,19 @@ mod tests {
             assert_eq!((demo.at(0.0).typed, demo.at(0.0).rows), (0, 0.0));
             assert!(demo.moves(0.0) && !demo.moves(demo.length()));
             assert!((1..=3).contains(&demo.lines.len()));
+        }
+    }
+
+    #[test]
+    fn every_scene_is_translated() {
+        for feature in ALL {
+            let demo = demo(feature);
+            let lines = demo.lines.iter().flat_map(|line| [line.title, line.detail]);
+            let texts = [demo.name, demo.detail, demo.placeholder, demo.query].into_iter().chain(lines);
+            // Colours are the same everywhere.
+            let texts = texts.filter(|text| !text.is_empty() && feature != Feature::Convert);
+            let missing: Vec<_> = texts.filter(|text| language::german(text).is_none()).collect();
+            assert_eq!(missing, Vec::<&str>::new());
         }
     }
 

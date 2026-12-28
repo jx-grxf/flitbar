@@ -113,7 +113,7 @@ Measured with `flitbar --bench` on a Ryzen 5 5600G and an RTX 2060 at 144 Hz wit
 - [x] Clipboard history with `clip`, off until you switch it on, never written to the disk
 - [x] Go to an open window, or put it on one half of the screen
 - [x] A switch for every feature, and a showcase of what it does
-- [ ] German interface
+- [x] English and German
 
 ## Build
 
