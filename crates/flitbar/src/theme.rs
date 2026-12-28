@@ -64,7 +64,7 @@ pub struct Theme {
     pub on_accent: D2D1_COLOR_F,
 }
 
-fn rgba(rgb: u32, a: f32) -> D2D1_COLOR_F {
+pub fn rgba(rgb: u32, a: f32) -> D2D1_COLOR_F {
     let channel = |shift: u32| (rgb >> shift & 0xFF) as f32 / 255.0;
     D2D1_COLOR_F { r: channel(16), g: channel(8), b: channel(0), a }
 }

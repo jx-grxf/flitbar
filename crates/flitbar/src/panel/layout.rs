@@ -1,8 +1,10 @@
 //! What is on each page and where. No Windows calls, so it can be tested.
 
+use flitbar_core::features::{ALL, Feature};
 use flitbar_core::settings::{Look, Settings, Start};
 use flitbar_core::updates::{Channel, Status, Version};
 
+use super::demo::demo;
 use crate::files::State;
 
 pub const WIDTH: f32 = 780.0;
@@ -17,6 +19,7 @@ pub enum Page {
     ChooseFiles,
     Ready,
     General,
+    Features,
     Look,
     Files,
     Taskbar,
@@ -62,6 +65,9 @@ pub enum Action {
     Update,
     Channel(Channel),
     Daily(bool),
+    /// Plays a feature in the showcase.
+    Show(Feature),
+    Feature(Feature, bool),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -76,7 +82,7 @@ impl Item {
     /// Stays the same while the item changes, so it can move from one state to the other.
     pub fn name(&self) -> Option<&str> {
         match &self.part {
-            Part::Switch { text, .. } => Some(text),
+            Part::Switch { text, .. } | Part::Toggle { text, .. } => Some(text),
             _ => None,
         }
     }
@@ -136,6 +142,21 @@ pub enum Part {
         look: Look,
         selected: bool,
     },
+    /// A small Flitbar that shows a feature.
+    Stage(Feature),
+    /// A feature, with its switch next to it.
+    Feature {
+        icon: char,
+        text: String,
+        detail: String,
+        selected: bool,
+        on: bool,
+    },
+    /// Only the switch, of the feature with this name.
+    Toggle {
+        text: String,
+        on: bool,
+    },
     /// An icon above its name.
     Tile {
         icon: char,
@@ -193,6 +214,8 @@ pub struct Facts {
     pub drives: Vec<DriveLine>,
     pub version: Version,
     pub update: Status,
+    /// What the showcase plays.
+    pub shown: Feature,
 }
 
 struct Builder {
@@ -379,7 +402,8 @@ fn welcome(facts: &Facts, step: usize) -> Vec<Item> {
             }
         }
         _ => {
-            page.add(104.0, 18.0, Part::Logo, None);
+            page.top -= 20.0;
+            page.add(STAGE, 16.0, Part::Stage(facts.shown), None);
             page.title("You are ready", true);
             let text = format!("Press {} and type the first letters of what you want.", facts.settings.hotkey);
             page.text(&text, 1, true);
@@ -408,6 +432,7 @@ fn settings(facts: &Facts) -> Vec<Item> {
     let mut tabs = Builder { items: Vec::new(), left: 14.0, width: SIDE - 28.0, top: 22.0, scrolls: false };
     for (page, icon, text) in [
         (Page::General, '\u{E713}', "General"),
+        (Page::Features, '\u{E945}', "Features"),
         (Page::Look, '\u{E790}', "Look"),
         (Page::Files, '\u{E8B7}', "Files"),
         (Page::Taskbar, '\u{E90E}', "Taskbar"),
@@ -425,6 +450,7 @@ fn settings(facts: &Facts) -> Vec<Item> {
             page.start(facts.settings.start);
             page.text("Light or dark follows the Windows setting.", 1, false);
         }
+        Page::Features => features(&mut page, facts),
         Page::Files => files(&mut page, facts),
         Page::Taskbar => taskbar(&mut page, facts),
         Page::About => about(&mut page, facts),
@@ -472,6 +498,35 @@ fn taskbar(page: &mut Builder, facts: &Facts) {
         2,
         false,
     );
+}
+
+/// Room for the bar and three rows.
+const STAGE: f32 = 172.0;
+
+fn features(page: &mut Builder, facts: &Facts) {
+    page.scrolls = false;
+    page.add(STAGE, 12.0, Part::Stage(facts.shown), None);
+    page.scrolls = true;
+    for feature in ALL {
+        let demo = demo(feature);
+        let on = facts.settings.features.has(feature);
+        let (left, top, width, height) = (page.left, page.top, page.width, 56.0);
+        // The row plays the scene, its right end is the switch.
+        let end = 72.0;
+        let part = Part::Feature {
+            icon: demo.icon,
+            text: demo.name.into(),
+            detail: demo.detail.into(),
+            selected: feature == facts.shown,
+            on,
+        };
+        let area = Area { left, top, width: width - end, height };
+        page.items.push(Item { area, part, action: Some(Action::Show(feature)), scrolls: true });
+        let area = Area { left: left + width - end, top, width: end, height };
+        let part = Part::Toggle { text: demo.name.into(), on };
+        page.items.push(Item { area, part, action: Some(Action::Feature(feature, !on)), scrolls: true });
+        page.top += height + 6.0;
+    }
 }
 
 fn about(page: &mut Builder, facts: &Facts) {
@@ -593,12 +648,14 @@ mod tests {
                 drive("D:\\", true, false, None),
                 drive("E:\\", false, true, Some(State::Scanning(1000))),
             ],
+            shown: Feature::Tools,
             version: "0.2.0-beta.1".parse().unwrap(),
             update: Status::Unknown,
         }
     }
 
-    const PAGES: [Page; 9] = [
+    const PAGES: [Page; 10] = [
+        Page::Features,
         Page::Hello,
         Page::ChooseLook,
         Page::ChooseFiles,

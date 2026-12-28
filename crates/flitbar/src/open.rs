@@ -3,10 +3,11 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use flitbar_core::convert::encode_url;
 use windows::Win32::Foundation::{ERROR_CANCELLED, GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
@@ -61,6 +62,16 @@ pub fn terminal(path: &str) -> std::result::Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// Starts a project in a terminal that stays open. `command` is one of the fixed ones from `run_command`.
+pub fn run_project(path: &str, command: &str) -> std::result::Result<(), String> {
+    Command::new("wt.exe")
+        .args(["-d", path, "cmd.exe", "/k", command])
+        .spawn()
+        .or_else(|_| Command::new("cmd.exe").args(["/k", command]).current_dir(path).spawn())
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
 /// What Enter does with a repository, in words.
 pub fn repository_hint(editor: Option<&str>) -> &'static str {
     match editor {
@@ -84,19 +95,7 @@ fn find_editor() -> Option<PathBuf> {
 }
 
 pub fn web_search(text: &str) -> String {
-    format!("https://www.google.com/search?q={}", web_escape(text))
-}
-
-/// Text as a part of a web address.
-pub fn web_escape(text: &str) -> String {
-    let mut escaped = String::new();
-    for byte in text.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => escaped.push(byte as char),
-            _ => escaped.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    escaped
+    format!("https://www.google.com/search?q={}", encode_url(text))
 }
 
 /// For bug reports, for example `11 25H2, build 26200`.
@@ -119,9 +118,9 @@ pub fn windows_version() -> String {
 struct Clipboard;
 
 impl Clipboard {
-    fn open(window: HWND) -> Result<Self> {
-        // SAFETY: `window` is ours, closing happens on drop.
-        unsafe { OpenClipboard(Some(window)) }.map(|()| Self)
+    fn open(window: Option<HWND>) -> Result<Self> {
+        // SAFETY: `window` is ours or none, closing happens on drop.
+        unsafe { OpenClipboard(window) }.map(|()| Self)
     }
 }
 
@@ -134,7 +133,7 @@ impl Drop for Clipboard {
 
 pub fn copy(window: HWND, text: &str) -> Result<()> {
     let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    let _clipboard = Clipboard::open(window)?;
+    let _clipboard = Clipboard::open(Some(window))?;
     // SAFETY: the block is large enough for `text`. After `SetClipboardData` succeeds it belongs to Windows,
     // otherwise it is freed here.
     unsafe {
@@ -154,7 +153,24 @@ pub fn copy(window: HWND, text: &str) -> Result<()> {
     }
 }
 
-pub fn paste(window: HWND) -> Option<String> {
+/// A number some programs put next to what they copy.
+pub fn clipboard_number(format: PCWSTR) -> Option<u32> {
+    let _clipboard = Clipboard::open(None).ok()?;
+    // SAFETY: the block stays valid while the clipboard is open, and is only read if it is large enough.
+    unsafe {
+        let block = HGLOBAL(GetClipboardData(RegisterClipboardFormatW(format)).ok()?.0);
+        let source = GlobalLock(block).cast::<u32>();
+        if source.is_null() {
+            return None;
+        }
+        let number = (GlobalSize(block) >= 4).then(|| source.read_unaligned());
+        let _ = GlobalUnlock(block);
+        number
+    }
+}
+
+/// The text of the clipboard. Reading needs no window.
+pub fn paste(window: Option<HWND>) -> Option<String> {
     let _clipboard = Clipboard::open(window).ok()?;
     // SAFETY: the block stays valid while the clipboard is open, and its size bounds the slice.
     unsafe {

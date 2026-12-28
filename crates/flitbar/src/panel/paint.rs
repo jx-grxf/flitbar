@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use flitbar_core::features::Feature;
 use flitbar_core::motion::Motion;
 use flitbar_core::settings::Look;
 use windows::Win32::Foundation::HWND;
@@ -12,10 +13,11 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 use windows::core::Result;
 
+use super::demo::{Sign, demo};
 use super::layout::{Action, Area, HEIGHT, Item, Part, SIDE, WIDTH};
 use crate::canvas::{Canvas, width};
 use crate::catalog::Pixels;
-use crate::theme::Theme;
+use crate::theme::{Theme, rgba};
 
 /// Scrolling content ends above the buttons of the welcome.
 pub const FOOT: f32 = 84.0;
@@ -53,6 +55,10 @@ pub struct Scene<'a> {
     pub switches: &'a HashMap<String, Motion>,
     /// Seconds something has been busy.
     pub busy: f32,
+    /// Where scrolling content begins.
+    pub top: f32,
+    /// Seconds into the scene of the showcase.
+    pub time: f32,
 }
 
 fn rect(area: &Area) -> D2D_RECT_F {
@@ -118,7 +124,7 @@ impl Painter {
         let Some(first) = first else { return Ok(()) };
         let clip = D2D_RECT_F {
             left: if scene.welcome { 0.0 } else { SIDE },
-            top: if scene.welcome { first - 4.0 } else { 0.0 },
+            top: if scene.welcome { first - 4.0 } else { scene.top },
             right: WIDTH,
             bottom: if scene.welcome { HEIGHT - FOOT } else { HEIGHT },
         };
@@ -210,6 +216,24 @@ impl Painter {
                 self.write(icon.encode_utf8(&mut [0; 4]), &self.glyph, glyph, theme.accent)?;
                 self.two_lines(theme, area, area.left + 62.0, PAD, text, detail)?;
             }
+            Part::Stage(feature) => self.stage(scene, area, *feature, opacity)?,
+            Part::Feature { icon, text, detail, selected, on } => {
+                // The switch at its end is a part of the same card.
+                let whole = Area { width: area.width + 72.0, ..*area };
+                self.surface(&whole, if *selected { theme.selection } else { card });
+                let glyph = Area { left: area.left + 10.0, width: 34.0, ..*area };
+                self.write(
+                    icon.encode_utf8(&mut [0; 4]),
+                    &self.glyph,
+                    glyph,
+                    if *on { theme.accent } else { theme.muted },
+                )?;
+                self.two_lines(theme, area, area.left + 54.0, 4.0, text, detail)?;
+            }
+            Part::Toggle { text, on } => {
+                let value = scene.switches.get(text).map_or(f32::from(u8::from(*on)), |motion| motion.value);
+                self.toggle(theme, area, value);
+            }
             Part::Tile { icon, text } => {
                 self.surface(area, card);
                 let glyph = Area { top: area.top + 8.0, height: 36.0, ..*area };
@@ -266,6 +290,62 @@ impl Painter {
             self.canvas.outline(rect(&area), 10.0, 2.0, theme.text);
         }
         Ok(())
+    }
+
+    /// The small Flitbar of the showcase at this moment.
+    fn stage(&self, scene: &Scene, area: &Area, feature: Feature, opacity: f32) -> Result<()> {
+        const BAR: f32 = 46.0;
+        const ROW: f32 = 38.0;
+        let theme = scene.theme;
+        let (demo, side) = (demo(feature), 40.0);
+        let now = demo.at(scene.time);
+        self.surface(area, faint(theme.text, 0.035));
+        let (left, right, top) = (area.left + side, area.left + area.width - side, area.top + 4.0);
+        // It grows with its rows, like the real one.
+        let height = BAR + (demo.lines.len() as f32 * ROW + 6.0) * now.rows;
+        let own = D2D_RECT_F { left, top, right, bottom: top + height };
+        self.canvas.fill(left, top, right, top + height, 8.0, theme.tint);
+        self.canvas.outline(own, 8.0, 1.0, faint(theme.text, 0.16));
+        self.canvas.magnifier(left + 24.0, top + BAR / 2.0, 7.0, theme.muted);
+        let typed: String = demo.query.chars().take(now.typed).collect();
+        let (text, color) =
+            if typed.is_empty() { (demo.placeholder, theme.muted) } else { (typed.as_str(), theme.text) };
+        let line = Area { left: left + 46.0, top, width: right - left - 60.0, height: BAR };
+        let end = self.write(text, &self.label, line, color)?;
+        let caret = line.left + if typed.is_empty() { 0.0 } else { end + 1.0 };
+        self.canvas.fill(caret, top + 14.0, caret + 1.5, top + BAR - 14.0, 0.5, theme.accent);
+        if now.rows == 0.0 {
+            return Ok(());
+        }
+        // SAFETY: between `begin` and `end`, and popped below on every way out.
+        unsafe { self.canvas.context.PushAxisAlignedClip(&own, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+        self.canvas.fade(opacity * now.rows);
+        let drawn = demo.lines.iter().enumerate().try_for_each(|(index, line)| {
+            let top = top + BAR + 2.0 + index as f32 * ROW;
+            if index == 0 {
+                self.canvas.fill(left + 5.0, top, right - 5.0, top + ROW - 2.0, 6.0, theme.selection);
+            }
+            let row = |left, width| Area { left, top, width, height: ROW - 2.0 };
+            match line.sign {
+                Sign::Glyph(glyph) => {
+                    let color = if index == 0 { theme.accent } else { theme.muted };
+                    self.write(glyph.encode_utf8(&mut [0; 4]), &self.glyph, row(left + 10.0, 28.0), color)?;
+                }
+                Sign::Swatch(rgb) => {
+                    self.canvas.fill(left + 16.0, top + 10.0, left + 32.0, top + 26.0, 4.0, rgba(rgb, 1.0));
+                }
+            }
+            let detail = self.canvas.layout(line.detail, &self.detail, 180.0, ROW - 2.0)?;
+            let end = width(&detail)?;
+            let color = if index == 0 { theme.accent } else { theme.muted };
+            self.canvas.text_at(&detail, right - 16.0 - end, top, color);
+            let title = row(left + 46.0, right - left - 76.0 - end);
+            self.write(line.title, &self.label, title, theme.text).map(drop)
+        });
+        // SAFETY: matches the push above.
+        unsafe { self.canvas.context.PopAxisAlignedClip() };
+        self.canvas.fade(opacity);
+        drawn
     }
 
     fn two_lines(&self, theme: &Theme, area: &Area, left: f32, end: f32, text: &str, detail: &str) -> Result<()> {

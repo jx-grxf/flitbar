@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use flitbar_core::features::Feature;
 use flitbar_core::field::{Move, TextField};
 use flitbar_core::motion::Motion;
 use flitbar_core::settings::{Hotkey, Settings};
@@ -31,12 +32,16 @@ use windows::core::{PCWSTR, Result, w};
 use crate::catalog::{self, Loaded, Pixels};
 use crate::files::Files;
 use crate::panel::{self, Page};
+use crate::preview::{self, Preview};
 use crate::render::{GEAR, MARGIN, Renderer, View};
-use crate::search::{Action, Command, Row, Search};
+use crate::search::{Action, Command, Row, Search, blocker_rows};
 use crate::store::Store;
+use crate::switcher::Open;
 use crate::theme::{Metrics, Theme};
 use crate::tray::{self, Choice};
-use crate::{autostart, card, open, ports, selection, tools, update, windows_search};
+use crate::{
+    autostart, blockers, card, clipboard, open, ports, project, selection, switcher, tools, update, windows_search,
+};
 
 pub const CLASS: PCWSTR = w!("FlitbarWindow");
 /// Posted by a second start of Flitbar.
@@ -89,7 +94,17 @@ struct App {
     home: String,
     field: TextField,
     rows: Vec<Row>,
+    /// The rows are an answer or a message, and stay until something is typed.
+    fixed: bool,
+    /// The window Flitbar was opened from.
+    before: HWND,
+    /// Repositories that were asked for their state since Flitbar opened.
+    projects_asked: HashSet<String>,
     selected: usize,
+    /// The selection was moved with the arrow keys, so the space bar no longer types.
+    stepped: bool,
+    /// Shown instead of the other rows.
+    preview: Option<Preview>,
     /// The process that ends with the next Enter.
     armed: Option<Action>,
     visible: bool,
@@ -163,7 +178,12 @@ pub fn run(bench: Option<Bench>) -> Result<()> {
         home: std::env::var("USERPROFILE").unwrap_or_default(),
         field: TextField::default(),
         rows: Vec::new(),
+        fixed: false,
+        before: HWND::default(),
+        projects_asked: HashSet::new(),
         selected: 0,
+        stepped: false,
+        preview: None,
         armed: None,
         visible: false,
         hidden: Instant::now(),
@@ -179,6 +199,7 @@ pub fn run(bench: Option<Bench>) -> Result<()> {
         bench,
     };
     app.search.repository_hint = open::repository_hint(app.settings.editor.as_deref());
+    app.use_features();
     app.start_files();
     app.style_window();
     app.place();
@@ -331,6 +352,9 @@ impl App {
             HIDE | WM_CLOSE => self.hide(),
             QUIT => self.command(Command::Quit),
             UPDATE => self.update_flitbar(),
+            WM_CLIPBOARDUPDATE => {
+                self.send(|| clipboard::read().map(Loaded::Clip));
+            }
             TRAY if [NIN_SELECT, NIN_KEYSELECT].contains(&(lparam.0 as u32 & 0xFFFF)) => self.show(),
             _ if message == self.taskbar_created => {
                 self.show_tray();
@@ -440,7 +464,8 @@ impl App {
 
     fn move_on(&mut self) -> bool {
         let motion = &mut self.motion;
-        if !motion.open.is_moving() && !motion.height.is_moving() && !motion.highlight.is_moving() {
+        let appears = self.preview.as_ref().is_some_and(|preview| preview.shown.is_moving());
+        if !motion.open.is_moving() && !motion.height.is_moving() && !motion.highlight.is_moving() && !appears {
             motion.last = None;
             return false;
         }
@@ -448,7 +473,8 @@ impl App {
         // The first step is one frame long. After a pause the rest must not be skipped.
         let seconds = motion.last.replace(now).map_or(0.008, |last| (now - last).as_secs_f32().min(0.035));
         let resized = motion.open.step(seconds, 0.045, 0.01) | motion.height.step(seconds, 0.045, 0.5);
-        if motion.highlight.step(seconds, 0.03, 0.01) {
+        let appears = self.preview.as_mut().is_some_and(|preview| preview.shown.step(seconds, 0.06, 0.01));
+        if motion.highlight.step(seconds, 0.03, 0.01) | appears {
             self.draw();
         }
         if resized {
@@ -494,6 +520,7 @@ impl App {
 
     fn show(&mut self) {
         self.ask_selection();
+        self.ask_windows();
         self.place();
         self.caret = true;
         self.gear = false;
@@ -536,6 +563,9 @@ impl App {
         self.visible = false;
         self.selection_asked += 1;
         self.search.selection.clear();
+        // Next time they may be different.
+        self.search.windows.clear();
+        self.projects_asked.clear();
         self.hidden = Instant::now();
         // SAFETY: calls on our own window.
         unsafe {
@@ -560,6 +590,57 @@ impl App {
                 let _ = unsafe { PostMessageW(Some(HWND(window as _)), LOADED, WPARAM(0), LPARAM(0)) };
             }
         });
+    }
+
+    /// Takes over which features are on.
+    fn use_features(&mut self) {
+        let on = self.settings.features.has(Feature::Clipboard) && self.bench.is_none();
+        if on != self.search.features.has(Feature::Clipboard) {
+            clipboard::listen(self.window, on);
+        }
+        if !on {
+            self.search.clips.clear();
+        }
+        self.search.features = self.settings.features.clone();
+    }
+
+    /// Finds something out on another thread and takes the answer like everything that is loaded.
+    fn send(&self, job: impl FnOnce() -> Option<Loaded> + Send + 'static) {
+        let (sender, window) = (self.loaded.0.clone(), self.window.0 as isize);
+        std::thread::spawn(move || {
+            if let Some(loaded) = job()
+                && sender.send(loaded).is_ok()
+            {
+                // SAFETY: posting to a window that is gone fails without side effects.
+                let _ = unsafe { PostMessageW(Some(HWND(window as _)), LOADED, WPARAM(0), LPARAM(0)) };
+            }
+        });
+    }
+
+    fn ask_windows(&mut self) {
+        if self.visible || self.bench.is_some() {
+            return;
+        }
+        // SAFETY: only asks for the window in front.
+        self.before = unsafe { GetForegroundWindow() };
+        if self.settings.features.has(Feature::Switcher) {
+            self.send(|| Some(Loaded::Windows(switcher::all())));
+        }
+    }
+
+    /// Asks git about the repositories that are shown, once each time Flitbar is open.
+    fn ask_projects(&mut self) {
+        for row in &self.rows {
+            if let Action::Repository(path) | Action::Start { path, .. } = &row.action
+                && self.projects_asked.insert(path.clone())
+            {
+                let path = path.clone();
+                self.send(move || {
+                    let project = project::look(&path);
+                    Some(Loaded::Project(path, project))
+                });
+            }
+        }
     }
 
     /// At most once a day, and only when someone uses Flitbar.
@@ -626,7 +707,9 @@ impl App {
         }
         let mut wanted = Vec::new();
         for row in &self.rows {
-            if let (Action::File { path, .. }, Some(key)) = (&row.action, row.icon_key())
+            if let (Action::File { path, .. } | Action::Window(Open { program: path, .. }), Some(key)) =
+                (&row.action, row.icon_key())
+                && !path.is_empty()
                 && self.icons_asked.insert(key.clone())
             {
                 wanted.push((key, path.clone()));
@@ -674,6 +757,43 @@ impl App {
                         redraw = true;
                     }
                 }
+                Loaded::Windows(windows) => {
+                    if self.visible {
+                        self.search.windows = windows;
+                        redraw |= !self.field.text().is_empty();
+                    }
+                }
+                Loaded::Project(path, project) => {
+                    if self.search.projects.get(&path) != Some(&project) {
+                        self.search.projects.insert(path, project);
+                        redraw = true;
+                    }
+                }
+                Loaded::Preview(number, content) => {
+                    if let Some(preview) = self.preview.as_mut().filter(|preview| preview.number == number) {
+                        preview.content = Some(content);
+                        if self.motion.wanted {
+                            preview.shown.go(1.0);
+                        } else {
+                            preview.shown.jump(1.0);
+                        }
+                        self.draw();
+                    }
+                }
+                Loaded::Blockers(found) => {
+                    if self.visible && self.fixed {
+                        match found {
+                            Ok(found) => self.answer(blocker_rows(found, self.metrics.rows)),
+                            Err(message) => self.note(&message),
+                        }
+                    }
+                }
+                Loaded::Clip(text) => {
+                    // It may have been switched off while the text was read.
+                    if self.settings.features.has(Feature::Clipboard) {
+                        self.search.clips.add(text);
+                    }
+                }
                 Loaded::Update(release) => {
                     let title = format!("Flitbar {} is here", release.version);
                     let _ = card::offer(self.settings.look, title, self.window, UPDATE);
@@ -685,7 +805,9 @@ impl App {
                 }
             }
         }
-        if redraw && self.armed.is_none() && !self.rows.iter().any(Row::is_note) {
+        if redraw && self.preview.is_some() {
+            self.draw();
+        } else if redraw && self.armed.is_none() && !self.fixed {
             // Results that come late must not change what Enter opens once someone has moved the selection.
             let chosen = self.rows.get(self.selected).filter(|_| self.selected > 0).map(|row| row.action.clone());
             self.fill_rows();
@@ -717,6 +839,7 @@ impl App {
         }
         self.search.repository_hint = open::repository_hint(settings.editor.as_deref());
         self.settings = settings;
+        self.use_features();
         self.metrics = Metrics::new(self.settings.look);
         self.theme = Theme::current(self.settings.look);
         self.renderer = None;
@@ -732,7 +855,15 @@ impl App {
     }
 
     fn note(&mut self, text: &str) {
-        self.rows = vec![Row::note(text)];
+        self.answer(vec![Row::note(text)]);
+    }
+
+    /// Shows rows that do not come from the text in the bar.
+    fn answer(&mut self, rows: Vec<Row>) {
+        self.rows = rows;
+        self.preview = None;
+        self.fixed = true;
+        self.armed = None;
         self.selected = 0;
         self.resize();
         self.draw();
@@ -740,11 +871,17 @@ impl App {
 
     fn fill_rows(&mut self) {
         self.rows = self.search.rows(self.field.text(), self.settings.start, self.metrics.rows, now());
+        self.fixed = false;
         self.load_file_icons();
+        if self.visible {
+            self.ask_projects();
+        }
     }
 
     fn update(&mut self) {
         self.armed = None;
+        self.stepped = false;
+        self.preview = None;
         self.selected = 0;
         self.search_files();
         self.fill_rows();
@@ -754,7 +891,8 @@ impl App {
 
     /// The window follows the number of rows, the highlight the first row or a jump of the selection.
     fn resize(&mut self) {
-        let height = self.metrics.height(self.rows.len());
+        let rows = if self.preview.is_some() { self.metrics.rows } else { self.rows.len() };
+        let height = self.metrics.height(rows);
         if self.visible && self.motion.wanted {
             self.motion.height.go(height);
         } else {
@@ -781,6 +919,30 @@ impl App {
         }
     }
 
+    /// Shows what is inside the selected file, if it is one.
+    fn open_preview(&mut self) -> bool {
+        let row = self.rows.get(self.selected);
+        let (true, Some(Action::File { path, .. } | Action::Repository(path))) =
+            (self.settings.features.has(Feature::Preview), row.map(|row| &row.action))
+        else {
+            return false;
+        };
+        let preview = Preview::new();
+        let (number, path) = (preview.number, path.clone());
+        let size = ((self.metrics.width * self.scale) as i32).min(1600);
+        self.send(move || Some(Loaded::Preview(number, preview::load(number, &path, size)?)));
+        self.preview = Some(preview);
+        self.resize();
+        self.draw();
+        true
+    }
+
+    fn close_preview(&mut self) {
+        self.preview = None;
+        self.resize();
+        self.draw();
+    }
+
     fn select(&mut self, index: usize) {
         self.selected = index;
         if self.motion.wanted {
@@ -802,6 +964,8 @@ impl App {
             let selected = describe(&self.search.selection);
             let placeholder = selected.map(|name| format!("What to do with {name}?"));
             let row = self.rows.get(self.selected);
+            // The preview takes the place of the other rows.
+            let only = self.preview.is_some().then_some(self.selected);
             let view = View {
                 text: self.field.text(),
                 placeholder: if let Some(placeholder) = &placeholder {
@@ -814,9 +978,10 @@ impl App {
                 cursor,
                 selection,
                 caret: self.caret,
-                rows: &self.rows,
-                selected: self.selected,
-                highlight: self.motion.highlight.value,
+                rows: only.map_or(&self.rows[..], |only| &self.rows[only..=only]),
+                selected: if only.is_some() { 0 } else { self.selected },
+                highlight: if only.is_some() { 0.0 } else { self.motion.highlight.value },
+                preview: self.preview.as_ref(),
                 gear: self.gear,
                 hint: row.map_or("", |row| row.hint_with(held(VK_CONTROL), held(VK_SHIFT))),
                 metrics: &self.metrics,
@@ -844,6 +1009,14 @@ impl App {
         if text.chars().any(char::is_control) {
             return;
         }
+        if text == " " {
+            if self.preview.is_some() {
+                return self.close_preview();
+            }
+            if self.stepped && self.open_preview() {
+                return;
+            }
+        }
         self.field.insert(&text);
         self.caret = true;
         self.update();
@@ -857,6 +1030,8 @@ impl App {
         self.caret = true;
         let step = |by_word, by_character| if ctrl { by_word } else { by_character };
         match key {
+            VK_ESCAPE | VK_LEFT | VK_RIGHT if self.preview.is_some() => return self.close_preview(),
+            VK_RIGHT if !ctrl && !shift && self.field.at_end() && self.open_preview() => return,
             VK_ESCAPE if self.field.text().is_empty() => return self.hide(),
             VK_ESCAPE => self.field.clear(),
             VK_RETURN => return self.pick(),
@@ -864,7 +1039,7 @@ impl App {
             VK_BACK => self.field.delete(step(Move::WordLeft, Move::Left)),
             VK_DELETE => self.field.delete(step(Move::WordRight, Move::Right)),
             VK_OEM_COMMA if ctrl => return self.command(Command::Settings),
-            VK_V if ctrl => self.field.insert(&open::paste(self.window).unwrap_or_default()),
+            VK_V if ctrl => self.field.insert(&open::paste(Some(self.window)).unwrap_or_default()),
             VK_X if ctrl && !self.field.selected().is_empty() => {
                 if open::copy(self.window, self.field.selected()).is_ok() {
                     self.field.insert("");
@@ -899,8 +1074,20 @@ impl App {
             self.selected = 0;
             self.resize();
         } else {
+            self.stepped = true;
             let count = self.rows.len();
-            return self.select((self.selected + if down { 1 } else { count - 1 }) % count);
+            let next = |from: usize| (from + if down { 1 } else { count - 1 }) % count;
+            let mut index = next(self.selected);
+            if self.preview.is_none() {
+                return self.select(index);
+            }
+            // The preview goes from file to file.
+            while !matches!(self.rows[index].action, Action::File { .. } | Action::Repository(_)) {
+                index = next(index);
+            }
+            self.selected = index;
+            self.open_preview();
+            return;
         }
         self.draw();
     }
@@ -908,6 +1095,9 @@ impl App {
     fn row_at(&self, y: i16) -> Option<usize> {
         let y = f32::from(y) / self.scale - self.metrics.bar - crate::theme::FOOT / 2.0;
         let index = (y / self.metrics.row).floor();
+        if self.preview.is_some() {
+            return (index == 0.0).then_some(self.selected);
+        }
         (index >= 0.0 && (index as usize) < self.rows.len()).then_some(index as usize)
     }
 
@@ -940,7 +1130,12 @@ impl App {
             Action::Nothing => return,
             action if needs_confirmation(&action) && self.armed.as_ref() != Some(&action) => {
                 let end = matches!(action, Action::EndProcess { .. });
-                self.rows[self.selected].hint = if end { "Press again to end it" } else { "Press again" };
+                let close = matches!(action, Action::CloseProgram(_));
+                self.rows[self.selected].hint = match (end, close) {
+                    (true, _) => "Press again to end it",
+                    (_, true) => "Press again to close it",
+                    _ => "Press again",
+                };
                 self.armed = Some(action);
                 return self.draw();
             }
@@ -959,6 +1154,42 @@ impl App {
             }
             Action::Run(command) => return self.command(command),
             Action::System(task) => self.start(move || task.run()),
+            Action::Window(open) if ctrl != shift => {
+                switcher::focus(open.id);
+                self.start(move || switcher::half(open.id, shift));
+            }
+            Action::Window(open) => switcher::focus(open.id),
+            Action::Paste(text) => {
+                if let Err(error) = open::copy(self.window, &text) {
+                    return self.note(&error.message());
+                }
+                if !ctrl {
+                    let before = self.before;
+                    // SAFETY: a window that is gone makes the call fail.
+                    let _ = unsafe { SetForegroundWindow(before) };
+                    let before = before.0 as isize;
+                    std::thread::spawn(move || clipboard::paste_into(before));
+                }
+            }
+            Action::CloseProgram(blocker) => self.start(move || blockers::close(&blocker)),
+            Action::Start { command, .. } if command.is_empty() => return,
+            Action::Start { path, command } => self.start(move || open::run_project(&path, &command)),
+            Action::Enable(feature) => {
+                let mut settings = self.settings.clone();
+                settings.features.set(feature, true);
+                if let Some(store) = &self.store {
+                    if let Err(error) = store.save_settings(&settings) {
+                        return self.note(&format!("Settings: {error}"));
+                    }
+                    self.settings_seen = store.settings_changed();
+                }
+                return self.apply(settings);
+            }
+            Action::Tool(Tool::Blockers) => {
+                let paths: Vec<String> = self.search.selection.iter().map(|item| item.path.clone()).collect();
+                self.note("Asking Windows");
+                return self.send(move || Some(Loaded::Blockers(blockers::who(&paths))));
+            }
             Action::Tool(Tool::CopyPath) => {
                 let paths: Vec<&str> = self.search.selection.iter().map(|item| item.path.as_str()).collect();
                 if let Err(error) = open::copy(self.window, &paths.join("\r\n")) {
@@ -1033,9 +1264,18 @@ impl App {
                 self.hide();
                 return self.open_panel(Page::General, None);
             }
+            Command::Features => {
+                self.hide();
+                return self.open_panel(Page::Features, None);
+            }
             Command::Taskbar => {
                 self.hide();
                 return self.open_panel(Page::Taskbar, None);
+            }
+            Command::Clipboard => {
+                self.field.clear();
+                self.field.insert("clip ");
+                return self.update();
             }
             Command::Shelf => {
                 if let Err(error) = card::open(settings.look) {
@@ -1129,7 +1369,7 @@ fn held(key: VIRTUAL_KEY) -> bool {
 /// Whether Enter has to be pressed twice.
 fn needs_confirmation(action: &Action) -> bool {
     match action {
-        Action::EndProcess { .. } => true,
+        Action::EndProcess { .. } | Action::CloseProgram(_) => true,
         Action::System(task) => task.needs_confirmation(),
         _ => false,
     }

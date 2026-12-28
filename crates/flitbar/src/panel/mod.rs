@@ -1,5 +1,6 @@
 //! The welcome and the settings, in a window of their own. It exists only while it is open.
 
+mod demo;
 mod layout;
 mod paint;
 mod pin;
@@ -9,6 +10,8 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
+use flitbar_core::convert::encode_url;
+use flitbar_core::features::Feature;
 use flitbar_core::motion::Motion;
 use flitbar_core::settings::{Hotkey, Settings};
 use flitbar_core::updates::PROJECT;
@@ -73,6 +76,10 @@ struct Panel {
     tab: Motion,
     switches: HashMap<String, Motion>,
     busy: f32,
+    /// Seconds since the scene of the showcase began.
+    time: f32,
+    /// Goes on to the next feature until someone picks one.
+    tour: bool,
     moving: bool,
     last: Option<Instant>,
     loaded: (Sender<Loaded>, Receiver<Loaded>),
@@ -162,6 +169,7 @@ fn create(main: HWND, store: Store, files: Files, page: Page, problem: Option<St
             drives: Vec::new(),
             version: update::version(),
             update: update::status(),
+            shown: Feature::Tools,
         },
         items: Vec::new(),
         painter: None,
@@ -176,6 +184,8 @@ fn create(main: HWND, store: Store, files: Files, page: Page, problem: Option<St
         tab: Motion::default(),
         switches: HashMap::new(),
         busy: 0.0,
+        time: 0.0,
+        tour: true,
         moving: animations(),
         last: None,
         loaded: channel(),
@@ -395,8 +405,9 @@ impl Panel {
         let busy = self.moving
             && shown
             && self.items.iter().any(|item| matches!(item.part, layout::Part::Status { busy: true, .. }));
+        let stage = self.moving && shown && self.items.iter().any(|item| matches!(item.part, layout::Part::Stage(_)));
         let rests = !self.page.is_moving() && !self.scroll.is_moving() && !self.tab.is_moving();
-        if rests && !busy && !self.switches.values().any(Motion::is_moving) {
+        if rests && !busy && !stage && !self.switches.values().any(Motion::is_moving) {
             self.last = None;
             return false;
         }
@@ -409,7 +420,23 @@ impl Panel {
             switch.step(seconds, 0.045, 0.01);
         }
         self.busy = if busy { self.busy + seconds } else { 0.0 };
-        self.draw();
+        let mut still = rests && !busy && !self.switches.values().any(Motion::is_moving);
+        if stage {
+            let demo = demo::demo(self.facts.shown);
+            still &= !demo.moves(self.time);
+            self.time += seconds;
+            if self.time > demo.length() {
+                if self.tour {
+                    self.facts.shown = demo::next(self.facts.shown);
+                    self.arrange();
+                }
+                self.time = 0.0;
+                still = false;
+            }
+        }
+        if !still {
+            self.draw();
+        }
         true
     }
 
@@ -417,7 +444,9 @@ impl Panel {
         self.items = layout::items(&self.facts);
         self.scroll_to(self.scroll.target());
         for item in &self.items {
-            if let (Some(name), layout::Part::Switch { on, .. }) = (item.name(), &item.part) {
+            if let (Some(name), layout::Part::Switch { on, .. } | layout::Part::Toggle { on, .. }) =
+                (item.name(), &item.part)
+            {
                 let on = f32::from(u8::from(*on));
                 let motion = self.switches.entry(name.to_owned()).or_insert(Motion::at(on));
                 if self.moving { motion.go(on) } else { motion.jump(on) }
@@ -434,6 +463,12 @@ impl Panel {
         if self.facts.page.step().is_some() { HEIGHT - FOOT } else { HEIGHT }
     }
 
+    /// Above this nothing scrolls.
+    fn scroll_top(&self) -> f32 {
+        let stage = self.items.iter().find(|item| matches!(item.part, layout::Part::Stage(_)));
+        stage.map_or(0.0, |item| item.area.top + item.area.height + 4.0)
+    }
+
     fn scroll_to(&mut self, scroll: f32) {
         let ends = self.items.iter().filter(|item| item.scrolls).map(|item| item.area.top + item.area.height);
         let end = ends.fold(0.0, f32::max) + 16.0;
@@ -443,7 +478,7 @@ impl Panel {
 
     fn action_at(&self, x: f32, y: f32) -> Option<Action> {
         let hit = |item: &&Item| {
-            let inside = !item.scrolls || y < self.visible_bottom();
+            let inside = !item.scrolls || (self.scroll_top()..self.visible_bottom()).contains(&y);
             inside && item.area.contains(x, if item.scrolls { y + self.scroll.value } else { y })
         };
         self.items.iter().filter(|item| item.action.is_some()).find(hit).and_then(|item| item.action.clone())
@@ -471,6 +506,7 @@ impl Panel {
             if self.painter.is_none() {
                 self.painter = Painter::new(self.window, self.scale).ok();
             }
+            let top = self.scroll_top();
             let Some(painter) = &mut self.painter else { return };
             let scene = Scene {
                 items: &self.items,
@@ -485,6 +521,9 @@ impl Panel {
                 tab: self.tab.value,
                 switches: &self.switches,
                 busy: self.busy,
+                top,
+                // Without animations the scene is shown at its end.
+                time: if self.moving { self.time } else { f32::MAX },
             };
             if painter.draw(&scene).is_ok() {
                 return;
@@ -539,6 +578,7 @@ impl Panel {
             self.page.go(1.0);
         }
         self.switches.clear();
+        self.time = 0.0;
         self.facts.page = page;
         self.facts.problem = None;
         self.scroll.jump(0.0);
@@ -585,6 +625,19 @@ impl Panel {
                 self.pause_hotkey(true);
                 self.arrange();
                 return self.draw();
+            }
+            Action::Show(feature) => {
+                self.tour = false;
+                self.facts.shown = feature;
+                self.time = 0.0;
+                self.arrange();
+                return self.draw();
+            }
+            Action::Feature(feature, on) => {
+                settings.features.set(feature, on);
+                self.tour = false;
+                self.facts.shown = feature;
+                self.time = 0.0;
             }
             Action::Tray(on) => settings.tray = on,
             Action::Look(look) => settings.look = look,
@@ -642,7 +695,7 @@ impl Panel {
                 let address = format!(
                     "{PROJECT}/issues/new?template=bug.yml&version={}&windows={}",
                     self.facts.version,
-                    open::web_escape(&open::windows_version())
+                    encode_url(&open::windows_version())
                 );
                 return self.start(move || open::shell(&address, false));
             }

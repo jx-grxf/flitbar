@@ -11,8 +11,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItemImageFactory, KF_FLAG_DEFAULT,
-    SHCreateItemFromParsingName, SHGetKnownFolderItem, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
-    SIIGBF_ICONONLY,
+    SHCreateItemFromParsingName, SHGetKnownFolderItem, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, SIIGBF,
+    SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::{HSTRING, Interface, Result};
@@ -55,6 +55,16 @@ pub enum Loaded {
     Icon(String, Pixels),
     /// Results of the file search with this number.
     Files(usize, Vec<flitbar_index::Hit>),
+    /// The open windows.
+    Windows(Vec<crate::switcher::Open>),
+    /// The state of the repository at a path.
+    Project(String, flitbar_core::projects::Project),
+    /// Who uses the selected files.
+    Blockers(std::result::Result<Vec<crate::blockers::Blocker>, String>),
+    /// What is inside the file of the preview with this number.
+    Preview(u64, crate::preview::Content),
+    /// Text that was just copied.
+    Clip(String),
     /// There is a newer Flitbar.
     Update(flitbar_core::updates::Release),
     /// Something the user started did not work.
@@ -211,10 +221,19 @@ pub fn load_icons(window: isize, message: u32, icon_size: i32, wanted: Vec<(Stri
 }
 
 fn icon(path: &str, size: i32) -> Result<Pixels> {
+    picture(path, size, SIIGBF_ICONONLY)
+}
+
+/// A small picture of what is in the file, if Windows knows how to make one.
+pub fn thumbnail(path: &str, size: i32) -> Result<Pixels> {
+    picture(path, size, SIIGBF_THUMBNAILONLY)
+}
+
+fn picture(path: &str, size: i32, what: SIIGBF) -> Result<Pixels> {
     // SAFETY: COM is initialised on this thread. The bitmap belongs to us and is deleted after copying.
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
-        let bitmap = item.cast::<IShellItemImageFactory>()?.GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY)?;
+        let bitmap = item.cast::<IShellItemImageFactory>()?.GetImage(SIZE { cx: size, cy: size }, what)?;
         let pixels = copy_pixels(bitmap);
         let _ = DeleteObject(bitmap.into());
         pixels.ok_or_else(windows::core::Error::from_thread)

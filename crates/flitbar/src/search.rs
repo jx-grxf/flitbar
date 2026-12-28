@@ -1,12 +1,20 @@
+use std::collections::HashMap;
+
+use flitbar_core::features::{Feature, Features};
 use flitbar_core::history::History;
 use flitbar_core::matching::{Query, Scorer};
+use flitbar_core::projects::Project;
 use flitbar_core::settings::{Look, Start};
 use flitbar_core::tools::{self, Item, Tool};
-use flitbar_core::{calc, convert};
+use flitbar_core::{calc, color, convert};
 use flitbar_index::Hit;
+use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
 
+use crate::blockers::Blocker;
 use crate::catalog::{Entry, Kind, icon_key};
+use crate::clipboard::Clips;
 use crate::ports;
+use crate::switcher::Open;
 use crate::system::{TASKS, Task};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,13 +24,15 @@ pub enum Command {
     Autostart(bool),
     IndexAgain,
     Shelf,
+    Clipboard,
+    Features,
     Settings,
     Taskbar,
     Quit,
 }
 
 /// Name, other words people try, in English and German, and what it does.
-const COMMANDS: [(&str, &str, Command); 12] = [
+const COMMANDS: [(&str, &str, Command); 14] = [
     ("Look: Glass", "Aussehen Glas", Command::Look(Look::Glass)),
     ("Look: Neutral", "Aussehen Windows", Command::Look(Look::Neutral)),
     ("Look: Compact", "Aussehen Kompakt", Command::Look(Look::Compact)),
@@ -30,6 +40,8 @@ const COMMANDS: [(&str, &str, Command); 12] = [
     ("Open with most used below the bar", "", Command::Start(Start::Recent)),
     ("Start with Windows: on", "Autostart an", Command::Autostart(true)),
     ("Start with Windows: off", "Autostart aus", Command::Autostart(false)),
+    ("What Flitbar can do", "Funktionen Hilfe Features help was kann Flitbar", Command::Features),
+    ("Clipboard history", "Zwischenablage Verlauf Kopiertes", Command::Clipboard),
     ("Open the shelf", "Ablage öffnen", Command::Shelf),
     ("Index files again", "Dateien neu indexieren", Command::IndexAgain),
     ("Flitbar Settings", "Einstellungen Optionen Preferences", Command::Settings),
@@ -41,13 +53,30 @@ const COMMANDS: [(&str, &str, Command); 12] = [
 pub enum Action {
     App(String),
     Repository(String),
-    File { path: String, folder: bool },
+    File {
+        path: String,
+        folder: bool,
+    },
     Copy(String),
-    EndProcess { port: u16, id: u32 },
+    EndProcess {
+        port: u16,
+        id: u32,
+    },
     Web(String),
     Run(Command),
     Tool(Tool),
     System(Task),
+    /// Goes to an open window.
+    Window(Open),
+    /// Text from the clipboard history.
+    Paste(String),
+    CloseProgram(Blocker),
+    /// Starts the project in a folder with this command.
+    Start {
+        path: String,
+        command: String,
+    },
+    Enable(Feature),
     Nothing,
 }
 
@@ -57,6 +86,8 @@ pub enum Icon {
     Shell,
     /// A character of Segoe Fluent Icons.
     Glyph(char),
+    /// A colour as `0xRRGGBB`.
+    Swatch(u32),
 }
 
 /// Room kept for files when many apps match.
@@ -69,6 +100,9 @@ const CODE: Icon = Icon::Glyph('\u{E943}');
 const GEAR: Icon = Icon::Glyph('\u{E713}');
 const NETWORK: Icon = Icon::Glyph('\u{E968}');
 const GLOBE: Icon = Icon::Glyph('\u{E774}');
+const CLIPBOARD: Icon = Icon::Glyph('\u{E77F}');
+const LOCK: Icon = Icon::Glyph('\u{E72E}');
+const PLAY: Icon = Icon::Glyph('\u{E768}');
 const INFO: Icon = Icon::Glyph('\u{E946}');
 
 #[derive(Clone, Debug)]
@@ -91,10 +125,6 @@ impl Row {
         Self::new(text.into(), "", "", INFO, Action::Nothing)
     }
 
-    pub fn is_note(&self) -> bool {
-        self.icon == INFO
-    }
-
     /// What Enter does while Ctrl or Shift is held.
     pub fn hint_with(&self, ctrl: bool, shift: bool) -> &'static str {
         match self.action {
@@ -103,6 +133,9 @@ impl Row {
             Action::File { folder: true, .. } if ctrl => "Open in terminal",
             Action::File { folder: false, .. } if ctrl => "Copy path",
             Action::File { .. } if shift => "Show in Explorer",
+            Action::Window(_) if ctrl => "Put left",
+            Action::Window(_) if shift => "Put right",
+            Action::Paste(_) if ctrl => "Copy",
             Action::App(_) if ctrl && shift => "Run as administrator",
             _ => self.hint,
         }
@@ -120,6 +153,7 @@ impl Row {
     pub fn icon_key(&self) -> Option<String> {
         match &self.action {
             Action::File { path, folder } => Some(icon_key(path, *folder)),
+            Action::Window(open) => Some(open.program.clone()),
             _ => self.id().map(str::to_owned),
         }
     }
@@ -132,6 +166,11 @@ pub struct Search {
     pub files: Vec<Hit>,
     /// What was selected in Explorer when Flitbar opened.
     pub selection: Vec<Item>,
+    pub features: Features,
+    pub windows: Vec<Open>,
+    pub clips: Clips,
+    /// What is known about repositories, by path.
+    pub projects: HashMap<String, Project>,
     /// What Enter does with a repository.
     pub repository_hint: &'static str,
     scorer: Scorer,
@@ -144,6 +183,10 @@ impl Search {
             history,
             files: Vec::new(),
             selection: Vec::new(),
+            features: Features::default(),
+            windows: Vec::new(),
+            clips: Clips::default(),
+            projects: HashMap::new(),
             repository_hint: "Open",
             scorer: Scorer::default(),
         }
@@ -152,31 +195,44 @@ impl Search {
     pub fn rows(&mut self, text: &str, start: Start, limit: usize, now: u64) -> Vec<Row> {
         let text = text.trim();
         if text.is_empty() {
-            let mut rows: Vec<Row> = tools::fitting(&self.selection).into_iter().map(tool_row).collect();
+            let mut rows: Vec<Row> = self.tools().map(tool_row).collect();
             if start == Start::Recent {
                 rows.extend(self.favourites(now));
             }
             rows.truncate(limit);
             return rows;
         }
-        if let Some(port) = text.strip_prefix(':').filter(|port| port.chars().all(|c| c.is_ascii_digit())) {
+        if let Some(port) = text
+            .strip_prefix(':')
+            .filter(|port| self.features.has(Feature::Ports) && port.chars().all(|c| c.is_ascii_digit()))
+        {
             return port_rows(port, limit);
         }
         let mut rows = Vec::new();
-        if let Some(result) = calc::evaluate(text) {
+        if let Some(clips) = self.clip_rows(text, limit) {
+            return clips;
+        }
+        if let Some(result) = calc::evaluate(text).filter(|_| self.features.has(Feature::Calculator)) {
             rows.push(Row::new(result.clone(), text, "Copy", CALCULATOR, Action::Copy(result)));
         }
-        for (what, result) in convert::convert(text) {
-            let title = result.split_whitespace().collect::<Vec<_>>().join(" ");
-            rows.push(Row::new(title, what, "Copy", CODE, Action::Copy(result)));
+        if self.features.has(Feature::Convert) {
+            rows.extend(converted(text, now));
+        }
+        if self.features.has(Feature::Projects) {
+            rows.extend(self.start_rows(text));
         }
         let files = self.file_rows(text, now);
-        let room = limit.saturating_sub(rows.len() + 1);
+        let web = self.features.has(Feature::Web);
+        let room = limit.saturating_sub(rows.len() + usize::from(web));
         rows.extend(self.matches(text, room - files.len().min(FILES_AT_LEAST).min(room), now));
-        let room = limit.saturating_sub(rows.len() + 1);
+        let room = limit.saturating_sub(rows.len() + usize::from(web));
         rows.extend(files.into_iter().take(room));
-        let web = format!("Search the web for \u{201C}{text}\u{201D}");
-        rows.push(Row::new(web, "", "Open browser", GLOBE, Action::Web(text.to_owned())));
+        if web {
+            let title = format!("Search the web for \u{201C}{text}\u{201D}");
+            rows.push(Row::new(title, "", "Open browser", GLOBE, Action::Web(text.to_owned())));
+        } else if rows.is_empty() {
+            rows.push(Row::note("Nothing found"));
+        }
         rows.truncate(limit);
         rows
     }
@@ -185,7 +241,8 @@ impl Search {
         let query = Query::new(text);
         // Match score, bonus, row.
         let mut found: Vec<(i32, i32, Row)> = Vec::new();
-        for entry in &self.entries {
+        let projects = self.features.has(Feature::Projects);
+        for entry in self.entries.iter().filter(|entry| projects || entry.kind != Kind::Repository) {
             if let Some(score) = self.scorer.score(&query, &entry.name) {
                 let learned = self.history.bonus(text, &entry.target, now);
                 // Between equal names most people mean the app.
@@ -193,7 +250,7 @@ impl Search {
                 found.push((score, learned + app, self.entry_row(entry)));
             }
         }
-        for tool in tools::fitting(&self.selection) {
+        for tool in self.tools().collect::<Vec<_>>() {
             if let Some(score) = self.scorer.score(&query, tool.name()).max(self.scorer.score(&query, tool.words())) {
                 // Whoever selects something first most likely means that.
                 found.push((score, 60, tool_row(tool)));
@@ -209,11 +266,22 @@ impl Search {
         }
         for (name, words, icon, task) in TASKS {
             if text.chars().count() >= 2
+                && self.features.has(Feature::Windows)
                 && let Some(score) = self.scorer.score(&query, name).max(self.scorer.score(&query, words))
             {
                 let (detail, hint) =
                     if let Task::Page(_) = task { ("Windows settings", "Open") } else { ("Windows", "Run") };
                 found.push((score, -20, Row::new(name.into(), detail, hint, Icon::Glyph(icon), Action::System(task))));
+            }
+        }
+        if self.features.has(Feature::Switcher) && text.chars().count() >= 2 {
+            for open in &self.windows {
+                let score = self.scorer.score(&query, &open.title).max(self.scorer.score(&query, open.app()));
+                // The word itself lists them all.
+                let score = score.max(self.scorer.score(&query, "Open windows Fenster").map(|score| score / 2));
+                if let Some(score) = score {
+                    found.push((score, 20, window_row(open)));
+                }
             }
         }
         // Next to a good match, letters scattered over a long name are only noise.
@@ -226,6 +294,60 @@ impl Search {
             row
         });
         rows.collect()
+    }
+
+    fn tools(&self) -> impl Iterator<Item = Tool> {
+        let wanted = |tool: &Tool| {
+            self.features.has(match tool {
+                Tool::Shelf => Feature::Shelf,
+                Tool::Blockers => Feature::Blockers,
+                _ => Feature::Tools,
+            })
+        };
+        tools::fitting(&self.selection).into_iter().filter(wanted)
+    }
+
+    /// `clip` lists what was copied, `clip word` searches it.
+    fn clip_rows(&self, text: &str, limit: usize) -> Option<Vec<Row>> {
+        let (first, words) = text.split_once(' ').unwrap_or((text, ""));
+        if !["clip", "clipboard", "zwischenablage"].contains(&first.to_lowercase().as_str()) {
+            return None;
+        }
+        if !self.features.has(Feature::Clipboard) {
+            let title = "Remember what you copy".to_owned();
+            let detail = "Only until Flitbar ends, never on the disk";
+            return Some(vec![Row::new(title, detail, "Switch on", CLIPBOARD, Action::Enable(Feature::Clipboard))]);
+        }
+        let rows: Vec<Row> = self.clips.find(words).take(limit).map(|clip| clip_row(clip)).collect();
+        match (rows.is_empty(), words.is_empty()) {
+            (false, _) => Some(rows),
+            (true, true) => Some(vec![Row::note("Copy some text, and it appears here")]),
+            // It may be the name of an app.
+            (true, false) => None,
+        }
+    }
+
+    /// `run flitbar` starts the project of that name.
+    fn start_rows(&mut self, text: &str) -> Vec<Row> {
+        let Some((first, name)) = text.split_once(' ') else { return Vec::new() };
+        if !["run", "start", "starte"].contains(&first.to_lowercase().as_str()) || name.trim().is_empty() {
+            return Vec::new();
+        }
+        let query = Query::new(name);
+        let mut found: Vec<(i32, Row)> = Vec::new();
+        for entry in self.entries.iter().filter(|entry| entry.kind == Kind::Repository) {
+            let Some(score) = self.scorer.score(&query, &entry.name) else { continue };
+            // Until it is known how it starts, Enter does nothing.
+            let command = match self.projects.get(&entry.target) {
+                Some(Project { run: Some(command), .. }) => command.clone(),
+                Some(_) => continue,
+                None => String::new(),
+            };
+            let action = Action::Start { path: entry.target.clone(), command: command.clone() };
+            found.push((score, Row::new(format!("Start {}", entry.name), command, "Run", PLAY, action)));
+        }
+        found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        found.into_iter().take(3).map(|(_, row)| row).collect()
     }
 
     fn file_rows(&self, text: &str, now: u64) -> Vec<Row> {
@@ -261,7 +383,12 @@ impl Search {
         let (detail, hint, action) = match entry.kind {
             Kind::App => ("App".to_owned(), "Open", Action::App(entry.target.clone())),
             Kind::Repository => {
-                (short_path(&entry.target), self.repository_hint, Action::Repository(entry.target.clone()))
+                let state = self.projects.get(&entry.target).map(Project::describe).filter(|state| !state.is_empty());
+                (
+                    state.unwrap_or_else(|| short_path(&entry.target)),
+                    self.repository_hint,
+                    Action::Repository(entry.target.clone()),
+                )
             }
         };
         Row::new(entry.name.clone(), detail, hint, Icon::Shell, action)
@@ -277,13 +404,74 @@ fn tool_row(tool: Tool) -> Row {
         Tool::Shelf => '\u{E7B8}',
         Tool::Zip => '\u{F012}',
         Tool::CopyPath => '\u{E8C8}',
+        Tool::Blockers => '\u{E72E}',
     });
     let hint = match tool {
         Tool::CopyPath => "Copy",
         Tool::Shelf => "Keep",
+        Tool::Blockers => "Look",
         _ => "Create",
     };
     Row::new(tool.name().into(), tool.detail(), hint, icon, Action::Tool(tool))
+}
+
+fn window_row(open: &Open) -> Row {
+    let app = open.app();
+    let detail = if app.is_empty() { "Window".to_owned() } else { format!("Window of {app}") };
+    Row::new(open.title.clone(), detail, "Switch", Icon::Shell, Action::Window(open.clone()))
+}
+
+fn clip_row(clip: &str) -> Row {
+    let title: String = clip.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
+    let lines = clip.trim().lines().count();
+    let detail = if lines > 1 { format!("{lines} lines") } else { String::new() };
+    Row::new(title, detail, "Paste", CLIPBOARD, Action::Paste(clip.to_owned()))
+}
+
+pub fn blocker_rows(found: Vec<Blocker>, limit: usize) -> Vec<Row> {
+    if found.is_empty() {
+        return vec![Row::note("No program uses it")];
+    }
+    let rows = found.into_iter().take(limit).map(|blocker| {
+        let title = blocker.name.clone();
+        if blocker.closable {
+            Row::new(title, "Uses it", "Close it", LOCK, Action::CloseProgram(blocker))
+        } else {
+            Row::new(title, "Uses it, belongs to Windows", "", LOCK, Action::Nothing)
+        }
+    });
+    rows.collect()
+}
+
+fn converted(text: &str, now: u64) -> Vec<Row> {
+    let row = |what: &str, result: String, icon| {
+        let title = result.split_whitespace().collect::<Vec<_>>().join(" ");
+        Row::new(title, what, "Copy", icon, Action::Copy(result))
+    };
+    if let Some(rgb) = color::parse(text) {
+        return color::forms(rgb).map(|(what, form)| row(what, form, Icon::Swatch(rgb))).into();
+    }
+    match text.split_once(' ').map(|(first, rest)| (first.to_lowercase(), rest)) {
+        None if ["uuid", "guid"].contains(&text.to_lowercase().as_str()) => vec![row("New UUID", uuid(), CODE)],
+        None if ["ts", "unix"].contains(&text.to_lowercase().as_str()) => {
+            vec![row("Seconds since 1970, now", now.to_string(), CODE)]
+        }
+        Some((first, rest)) if ["sha256", "hash"].contains(&first.as_str()) => {
+            vec![row("SHA-256", crate::update::sha256(rest.as_bytes()), CODE)]
+        }
+        _ => convert::convert(text).into_iter().map(|(what, result)| row(what, result, CODE)).collect(),
+    }
+}
+
+/// A random one, version 4.
+fn uuid() -> String {
+    let mut bytes = [0u8; 16];
+    // SAFETY: fills exactly the buffer.
+    let _ = unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+    bytes[6] = bytes[6] & 0x0F | 0x40;
+    bytes[8] = bytes[8] & 0x3F | 0x80;
+    let digits: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    [&digits[..8], &digits[8..12], &digits[12..16], &digits[16..20], &digits[20..]].join("-")
 }
 
 /// Which characters of a file name the words of the search are, sorted.
@@ -437,6 +625,72 @@ mod tests {
         ] {
             assert_eq!(search.rows(text, Start::Bar, 8, 100)[0].title, name, "{text}");
         }
+    }
+
+    #[test]
+    fn a_feature_that_is_off_shows_nothing() {
+        let mut search = search();
+        search.selection = vec![Item { path: r"C:\photo.heic".into(), folder: false }];
+        for (feature, text) in [
+            (Feature::Calculator, "2*21"),
+            (Feature::Convert, "#ff8800"),
+            (Feature::Windows, "bluetooth"),
+            (Feature::Projects, "flitbar"),
+            (Feature::Tools, "als pdf"),
+            (Feature::Shelf, "in ablage legen"),
+            (Feature::Blockers, "wer blockiert"),
+        ] {
+            let first = search.rows(text, Start::Bar, 8, 100)[0].action.clone();
+            assert!(!matches!(first, Action::Web(_) | Action::Nothing), "{text}");
+            search.features.set(feature, false);
+            assert_ne!(search.rows(text, Start::Bar, 8, 100)[0].action, first, "{text}");
+        }
+        search.features.set(Feature::Web, false);
+        assert!(search.rows("qqqq", Start::Bar, 8, 100)[0].icon == INFO);
+    }
+
+    #[test]
+    fn copied_text_is_listed_and_searched() {
+        let mut search = search();
+        assert_eq!(search.rows("clip", Start::Bar, 8, 100)[0].action, Action::Enable(Feature::Clipboard));
+        search.features.set(Feature::Clipboard, true);
+        search.clips.add("first".into());
+        search.clips.add("  two\n  lines ".into());
+        let rows = search.rows("clip", Start::Bar, 8, 100);
+        assert_eq!((rows[0].title.as_str(), rows[0].detail.as_str(), rows.len()), ("two lines", "2 lines", 2));
+        assert_eq!(search.rows("zwischenablage FIRST", Start::Bar, 8, 100)[0].action, Action::Paste("first".into()));
+        assert!(matches!(search.rows("clip studio", Start::Bar, 8, 100)[0].action, Action::Web(_)));
+    }
+
+    #[test]
+    fn open_windows_are_found_by_title_and_program() {
+        let mut search = search();
+        let open = Open { id: 7, title: "Rechnung - Editor".into(), program: r"C:\Windows\notepad.exe".into() };
+        search.windows = vec![open.clone()];
+        for text in ["rechnung", "notepad", "fenster"] {
+            assert_eq!(search.rows(text, Start::Bar, 8, 100)[0].action, Action::Window(open.clone()), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_project_starts_once_its_command_is_known() {
+        let mut search = search();
+        let path = r"C:\code\flitbar".to_owned();
+        let first = |search: &mut Search| search.rows("run flitbar", Start::Bar, 8, 100)[0].action.clone();
+        assert_eq!(first(&mut search), Action::Start { path: path.clone(), command: String::new() });
+        let known = Project { branch: "main".into(), changed: 2, run: Some("cargo run".into()), ..Project::default() };
+        search.projects.insert(path.clone(), known);
+        assert_eq!(first(&mut search), Action::Start { path: path.clone(), command: "cargo run".into() });
+        assert_eq!(search.rows("flitbar", Start::Bar, 8, 100)[0].detail, "main, 2 changed");
+        search.projects.insert(path, Project::default());
+        assert!(matches!(first(&mut search), Action::Web(_)));
+    }
+
+    #[test]
+    fn a_uuid_is_random_and_well_formed() {
+        let (one, two) = (uuid(), uuid());
+        assert_ne!(one, two);
+        assert!(one.len() == 36 && one.as_bytes()[14] == b'4' && b"89ab".contains(&one.as_bytes()[19]), "{one}");
     }
 
     #[test]

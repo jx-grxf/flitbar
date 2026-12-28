@@ -145,7 +145,7 @@ fn work(tool: Tool, items: &[Item], created: &mut Vec<String>) -> Outcome<()> {
             Ok(())
         }),
         // The window does these itself.
-        Tool::CopyPath | Tool::Shelf => Ok(()),
+        Tool::CopyPath | Tool::Shelf | Tool::Blockers => Ok(()),
     }
 }
 
