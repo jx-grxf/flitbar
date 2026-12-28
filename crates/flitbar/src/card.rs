@@ -1076,7 +1076,10 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
         found.sort_by(|a, b| a.path.cmp(&b.path));
         names.sort();
-        assert_eq!(found.iter().map(|item| item.path.clone()).collect::<Vec<_>>(), names);
+        // The folder for temporary files may have a short name like `RUNNER~1`, which comes back long.
+        let end = |path: &str| path[path.find("flitbar-shelf-").unwrap()..].to_owned();
+        let found_names: Vec<_> = found.iter().map(|item| end(&item.path)).collect();
+        assert_eq!(found_names, names.iter().map(|name| end(name)).collect::<Vec<_>>());
         assert_eq!(found.iter().filter(|item| item.folder).count(), 1);
     }
 }
