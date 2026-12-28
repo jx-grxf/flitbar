@@ -13,6 +13,7 @@ name = "flitbar"
 version = "0.1.0"
 dependencies = [
  "flitbar-core",
+ "flitbar-index",
  "windows",
  "windows-numerics",
  "winresource",
@@ -27,6 +28,10 @@ dependencies = [
  "serde_json",
  "toml",
 ]
+
+[[package]]
+name = "flitbar-index"
+version = "0.1.0"
 
 [[package]]
 name = "hashbrown"
