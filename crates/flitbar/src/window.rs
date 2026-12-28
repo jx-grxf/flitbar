@@ -31,12 +31,14 @@ use crate::render::{Renderer, View};
 use crate::search::{Action, Command, Row, Search};
 use crate::store::Store;
 use crate::theme::{Metrics, Theme};
-use crate::{open, ports};
+use crate::{autostart, open, ports};
 
 pub const CLASS: PCWSTR = w!("FlitbarWindow");
 /// Posted by a second start of Flitbar.
 pub const SHOW: u32 = WM_APP;
 pub const HIDE: u32 = WM_APP + 1;
+/// Posted by `flitbar --quit`, which the installer uses.
+pub const QUIT: u32 = WM_APP + 4;
 const LOADED: u32 = WM_APP + 2;
 const CHECK_SETTINGS: u32 = WM_APP + 3;
 
@@ -132,6 +134,14 @@ pub fn run(bench: Option<Bench>) -> Result<()> {
     if let Err(message) = app.register_hotkey() {
         notice = Some(message);
     }
+    if let Some(store) = app.store.as_ref().filter(|store| !store.settings.exists()) {
+        // The first start. Someone who has never used a launcher needs to know how to get back here.
+        let _ = store.save_settings(&app.settings);
+        app.settings_seen = store.settings_changed();
+        notice = notice.or_else(|| {
+            Some(format!("Flitbar is ready. Press {} at any time to open it, Esc to close it", app.settings.hotkey))
+        });
+    }
     if let Some(text) = notice {
         app.show();
         app.note(&text);
@@ -208,6 +218,7 @@ impl App {
             WM_HOTKEY if !game_running() => self.show(),
             SHOW => self.show(),
             HIDE | WM_CLOSE => self.hide(),
+            QUIT => self.command(Command::Quit),
             WM_ACTIVATE if wparam.0 & 0xFFFF == WA_INACTIVE as usize => self.hide(),
             LOADED => self.take_loaded(),
             CHECK_SETTINGS => self.reload_settings(),
@@ -617,6 +628,15 @@ impl App {
             Command::Look(look) => settings.look = look,
             Command::Start(start) => settings.start = start,
             Command::Settings => {}
+            Command::Autostart(on) => {
+                let message = match autostart::set(on) {
+                    Ok(()) if on => "Flitbar now starts with Windows".to_owned(),
+                    Ok(()) => "Flitbar no longer starts with Windows".to_owned(),
+                    Err(error) => format!("Start with Windows: {error}"),
+                };
+                self.field.clear();
+                return self.note(&message);
+            }
             Command::Quit => {
                 // SAFETY: our own window on its own thread. `WM_DESTROY` arrives while `App` is in use,
                 // so the loop is ended here.
