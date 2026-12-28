@@ -127,6 +127,7 @@ pub fn run(bench: Option<Bench>) -> Result<()> {
         scanned: Instant::now(),
         bench,
     };
+    app.search.repository_hint = open::repository_hint(app.settings.editor.as_deref());
     app.style_window();
     app.place();
     app.prepare();
@@ -223,6 +224,12 @@ impl App {
             LOADED => self.take_loaded(),
             CHECK_SETTINGS => self.reload_settings(),
             WM_CHAR => self.character(wparam.0 as u16),
+            // The hint of the selected row follows Ctrl and Shift.
+            WM_KEYDOWN | WM_KEYUP if [VK_CONTROL.0, VK_SHIFT.0].contains(&(wparam.0 as u16)) => {
+                if lparam.0 & (1 << 30) == 0 || message == WM_KEYUP {
+                    self.draw();
+                }
+            }
             WM_KEYDOWN => self.key(VIRTUAL_KEY(wparam.0 as u16)),
             // Releasing Alt after the hotkey would otherwise enter a menu that does not exist.
             WM_SYSCOMMAND if wparam.0 & 0xFFF0 == SC_KEYMENU as usize => {}
@@ -411,6 +418,7 @@ impl App {
 
     fn apply(&mut self, settings: Settings) {
         let hotkey_changed = settings.hotkey != self.settings.hotkey;
+        self.search.repository_hint = open::repository_hint(settings.editor.as_deref());
         self.settings = settings;
         self.metrics = Metrics::new(self.settings.look);
         self.theme = Theme::current(self.settings.look);
@@ -454,6 +462,7 @@ impl App {
             }
             let Some(renderer) = &mut self.renderer else { return };
             let (cursor, selection) = self.field.utf16();
+            let row = self.rows.get(self.selected);
             let view = View {
                 text: self.field.text(),
                 cursor,
@@ -461,6 +470,7 @@ impl App {
                 caret: self.caret,
                 rows: &self.rows,
                 selected: self.selected,
+                hint: row.map_or("", |row| row.hint_with(held(VK_CONTROL), held(VK_SHIFT))),
                 metrics: &self.metrics,
                 theme: &self.theme,
                 icons: &self.icons,
@@ -570,7 +580,8 @@ impl App {
 
     fn pick(&mut self) {
         let Some(row) = self.rows.get(self.selected).cloned() else { return };
-        let (alternative, elevated) = (held(VK_CONTROL), held(VK_CONTROL) && held(VK_SHIFT));
+        let (ctrl, shift) = (held(VK_CONTROL), held(VK_SHIFT));
+        let elevated = ctrl && shift;
         let editor = self.settings.editor.clone();
         match row.action.clone() {
             Action::Nothing => return,
@@ -596,7 +607,8 @@ impl App {
             Action::App(target) => {
                 self.start(move || open::shell(&format!(r"shell:AppsFolder\{target}"), elevated));
             }
-            Action::Repository(path) if alternative => self.start(move || open::terminal(&path)),
+            Action::Repository(path) if ctrl => self.start(move || open::terminal(&path)),
+            Action::Repository(path) if shift => self.start(move || open::shell(&path, false)),
             Action::Repository(path) => self.start(move || open::repository(&path, editor.as_deref())),
             Action::Web(text) => self.start(move || open::shell(&open::web_search(&text), false)),
         }

@@ -88,6 +88,8 @@ fn apps() -> Result<Vec<Entry>> {
             if let (Ok(name), Ok(target)) =
                 (display_name(&item, SIGDN_NORMALDISPLAY), display_name(&item, SIGDN_PARENTRELATIVEPARSING))
                 && is_app(&target)
+                // Finding Flitbar in Flitbar helps nobody.
+                && !target.to_lowercase().ends_with(r"\flitbar.exe")
             {
                 apps.push(Entry { kind: Kind::App, name, target });
             }

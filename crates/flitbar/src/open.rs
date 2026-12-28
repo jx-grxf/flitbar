@@ -48,6 +48,15 @@ pub fn terminal(path: &str) -> std::result::Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// What Enter does with a repository, in words.
+pub fn repository_hint(editor: Option<&str>) -> &'static str {
+    match editor {
+        Some(_) => "Open in editor",
+        None if find_editor().is_some() => "Open in VS Code",
+        None => "Open folder",
+    }
+}
+
 fn find_editor() -> Option<PathBuf> {
     let programs = Path::new(&std::env::var_os("LOCALAPPDATA")?).join("Programs");
     let shared = PathBuf::from(std::env::var_os("ProgramFiles")?);
