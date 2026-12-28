@@ -13,6 +13,7 @@ mod render;
 mod search;
 mod store;
 mod theme;
+mod tray;
 mod window;
 
 use std::process::ExitCode;

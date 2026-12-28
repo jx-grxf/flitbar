@@ -130,6 +130,7 @@ impl Canvas {
         };
         // SAFETY: drawing calls between `BeginDraw` and `EndDraw` on the thread that owns the context.
         unsafe {
+            self.brush.SetOpacity(1.0);
             self.context.BeginDraw();
             self.context.SetTextAntialiasMode(mode);
             self.context.SetTextRenderingParams(params);
@@ -143,6 +144,12 @@ impl Canvas {
             self.context.EndDraw(None, None)?;
             self.swap_chain.Present(0, DXGI_PRESENT(0)).ok()
         }
+    }
+
+    /// How opaque everything is that is drawn from now on.
+    pub fn fade(&self, opacity: f32) {
+        // SAFETY: no pointers involved.
+        unsafe { self.brush.SetOpacity(opacity) };
     }
 
     /// Text on one line, centred vertically.

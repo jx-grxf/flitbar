@@ -4,17 +4,18 @@ mod layout;
 mod paint;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
 
+use flitbar_core::motion::Motion;
 use flitbar_core::settings::{Hotkey, Settings};
 use flitbar_index::Speed;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
 };
-use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ValidateRect,
-};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
@@ -40,7 +41,7 @@ use crate::catalog::{self, Loaded, Pixels};
 use crate::files::{Files, State, drives, wanted};
 use crate::store::Store;
 use crate::theme::Theme;
-use crate::window::{CHECK_SETTINGS, HOTKEY_PAUSE, SHOW, modifiers};
+use crate::window::{CHECK_SETTINGS, HOTKEY_PAUSE, SHOW, animations, modifiers};
 use crate::{autostart, open};
 
 const CLASS: PCWSTR = w!("FlitbarPanel");
@@ -65,14 +66,30 @@ struct Panel {
     hovered: Option<Action>,
     pressed: Option<Action>,
     focused: Option<Action>,
-    scroll: f32,
-    tick: u32,
+    scroll: Motion,
+    page: Motion,
+    from: f32,
+    tab: Motion,
+    switches: HashMap<String, Motion>,
+    busy: f32,
+    moving: bool,
+    last: Option<Instant>,
     loaded: (Sender<Loaded>, Receiver<Loaded>),
     folders: (Sender<String>, Receiver<String>),
 }
 
 thread_local! {
     static PANEL: RefCell<Option<Panel>> = const { RefCell::new(None) };
+}
+
+/// Lets go of the window and its graphics when Flitbar ends.
+pub fn discard() {
+    drop(PANEL.take());
+}
+
+/// Draws the next step of everything that moves. `false` when all is at rest.
+pub fn move_on() -> bool {
+    PANEL.with(|panel| panel.try_borrow_mut().is_ok_and(|mut panel| panel.as_mut().is_some_and(Panel::move_on)))
 }
 
 /// Opens the window at a page, or brings it to the front.
@@ -138,8 +155,14 @@ fn create(main: HWND, store: Store, files: Files, page: Page, problem: Option<St
         hovered: None,
         pressed: None,
         focused: None,
-        scroll: 0.0,
-        tick: 0,
+        scroll: Motion::default(),
+        page: Motion::at(1.0),
+        from: 1.0,
+        tab: Motion::default(),
+        switches: HashMap::new(),
+        busy: 0.0,
+        moving: animations(),
+        last: None,
         loaded: channel(),
         folders: channel(),
     };
@@ -219,7 +242,7 @@ impl Panel {
             }
             WM_MOUSEWHEEL => {
                 let steps = f32::from((wparam.0 >> 16) as i16) / 120.0;
-                self.scroll_to(self.scroll - steps * 64.0);
+                self.scroll_to(self.scroll.target() - steps * 64.0);
                 self.draw();
             }
             WM_TIMER => self.look_around(),
@@ -271,10 +294,10 @@ impl Panel {
                 self.draw();
                 return None;
             }
+            // Windows has to answer this itself. `ValidateRect` leaves some requests open, which then come forever.
             WM_PAINT => {
-                // SAFETY: our own window; DirectComposition keeps the picture.
-                let _ = unsafe { ValidateRect(Some(self.window), None) };
                 self.draw();
+                return None;
             }
             _ => return None,
         }
@@ -329,18 +352,50 @@ impl Panel {
         if changed {
             self.arrange();
         }
-        let busy = self.items.iter().any(|item| matches!(item.part, layout::Part::Status { busy: true, .. }));
-        if busy {
-            self.tick += 1;
-        }
-        if changed || busy {
+        if changed {
             self.draw();
         }
     }
 
+    fn move_on(&mut self) -> bool {
+        // SAFETY: our own window.
+        let shown = unsafe { IsWindowVisible(self.window).as_bool() && !IsIconic(self.window).as_bool() };
+        let busy = self.moving
+            && shown
+            && self.items.iter().any(|item| matches!(item.part, layout::Part::Status { busy: true, .. }));
+        let rests = !self.page.is_moving() && !self.scroll.is_moving() && !self.tab.is_moving();
+        if rests && !busy && !self.switches.values().any(Motion::is_moving) {
+            self.last = None;
+            return false;
+        }
+        let now = Instant::now();
+        let seconds = self.last.replace(now).map_or(0.008, |last| (now - last).as_secs_f32().min(0.035));
+        self.page.step(seconds, 0.07, 0.01);
+        self.scroll.step(seconds, 0.05, 0.4);
+        self.tab.step(seconds, 0.045, 0.4);
+        for switch in self.switches.values_mut() {
+            switch.step(seconds, 0.045, 0.01);
+        }
+        self.busy = if busy { self.busy + seconds } else { 0.0 };
+        self.draw();
+        true
+    }
+
     fn arrange(&mut self) {
         self.items = layout::items(&self.facts);
-        self.scroll_to(self.scroll);
+        self.scroll_to(self.scroll.target());
+        for item in &self.items {
+            if let (Some(name), layout::Part::Switch { on, .. }) = (item.name(), &item.part) {
+                let on = f32::from(u8::from(*on));
+                let motion = self.switches.entry(name.to_owned()).or_insert(Motion::at(on));
+                if self.moving { motion.go(on) } else { motion.jump(on) }
+            }
+            if matches!(item.part, layout::Part::Tab { selected: true, .. }) {
+                let top = item.area.top;
+                // It slides between tabs, but does not fly in from the top of the window.
+                if self.moving && self.tab.value > 0.0 { self.tab.go(top) } else { self.tab.jump(top) }
+            }
+        }
     }
 
     fn visible_bottom(&self) -> f32 {
@@ -350,13 +405,14 @@ impl Panel {
     fn scroll_to(&mut self, scroll: f32) {
         let ends = self.items.iter().filter(|item| item.scrolls).map(|item| item.area.top + item.area.height);
         let end = ends.fold(0.0, f32::max) + 16.0;
-        self.scroll = scroll.clamp(0.0, (end - self.visible_bottom()).max(0.0));
+        let scroll = scroll.clamp(0.0, (end - self.visible_bottom()).max(0.0));
+        if self.moving { self.scroll.go(scroll) } else { self.scroll.jump(scroll) }
     }
 
     fn action_at(&self, x: f32, y: f32) -> Option<Action> {
         let hit = |item: &&Item| {
             let inside = !item.scrolls || y < self.visible_bottom();
-            inside && item.area.contains(x, if item.scrolls { y + self.scroll } else { y })
+            inside && item.area.contains(x, if item.scrolls { y + self.scroll.value } else { y })
         };
         self.items.iter().filter(|item| item.action.is_some()).find(hit).and_then(|item| item.action.clone())
     }
@@ -390,9 +446,13 @@ impl Panel {
                 logo: self.logo.as_ref(),
                 hovered: self.hovered.as_ref(),
                 focused: self.focused.as_ref(),
-                scroll: self.scroll,
+                scroll: self.scroll.value,
                 welcome: self.facts.page.step().is_some(),
-                tick: self.tick,
+                page: self.page.value,
+                from: self.from,
+                tab: self.tab.value,
+                switches: &self.switches,
+                busy: self.busy,
             };
             if painter.draw(&scene).is_ok() {
                 return;
@@ -433,15 +493,23 @@ impl Panel {
         self.focused = action;
         if scrolls {
             let bottom = area.top + area.height + 16.0 - self.visible_bottom();
-            self.scroll_to(self.scroll.clamp(bottom.min(area.top - 16.0), area.top - 16.0));
+            self.scroll_to(self.scroll.target().clamp(bottom.min(area.top - 16.0), area.top - 16.0));
         }
         self.draw();
     }
 
     fn go(&mut self, page: Page) {
+        // The next step of the welcome comes from the right, the one before from the left.
+        self.from = if page.step() < self.facts.page.step() { -1.0 } else { 1.0 };
+        self.moving = animations();
+        if self.moving && page != self.facts.page {
+            self.page.jump(0.0);
+            self.page.go(1.0);
+        }
+        self.switches.clear();
         self.facts.page = page;
         self.facts.problem = None;
-        self.scroll = 0.0;
+        self.scroll.jump(0.0);
         self.focused = None;
         self.hovered = None;
         self.arrange();
@@ -486,6 +554,7 @@ impl Panel {
                 self.arrange();
                 return self.draw();
             }
+            Action::Tray(on) => settings.tray = on,
             Action::Look(look) => settings.look = look,
             Action::Start(start) => settings.start = start,
             Action::Autostart(on) => {

@@ -38,6 +38,7 @@ pub enum Action {
     Look(Look),
     Start(Start),
     Autostart(bool),
+    Tray(bool),
     /// Search files, reading them right away or quietly in the background.
     Index {
         quietly: bool,
@@ -58,6 +59,25 @@ pub struct Area {
     pub top: f32,
     pub width: f32,
     pub height: f32,
+}
+
+impl Item {
+    /// Stays the same while the item changes, so it can move from one state to the other.
+    pub fn name(&self) -> Option<&str> {
+        match &self.part {
+            Part::Switch { text, .. } => Some(text),
+            _ => None,
+        }
+    }
+
+    /// What frames the pages and stays when they change.
+    pub fn stays(&self) -> bool {
+        match self.part {
+            Part::Tab { .. } | Part::Dots { .. } => true,
+            Part::Button { .. } => !self.scrolls,
+            _ => false,
+        }
+    }
 }
 
 impl Area {
@@ -406,6 +426,8 @@ fn settings(facts: &Facts) -> Vec<Item> {
             page.heading("Start");
             let detail = "So it is there when you need it";
             page.switch("Start with Windows", detail, facts.autostart, Action::Autostart(!facts.autostart));
+            let detail = "Next to the clock. Windows may hide it behind the arrow";
+            page.switch("Show an icon", detail, facts.settings.tray, Action::Tray(!facts.settings.tray));
             page.heading("For developers");
             let editor =
                 facts.settings.editor.as_deref().unwrap_or("Projects open in VS Code. Set another editor here");
