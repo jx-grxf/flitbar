@@ -29,17 +29,24 @@ Windows search is slow, and it mixes web results into a search for your own file
 
 Flitbar takes the Spotlight idea and builds it directly on Windows: Win32 for the window, Direct2D for drawing, no web view.
 
+<div align="center">
+<img src="assets/welcome.png" alt="The first start asks whether to index files now, in the background or not at all" width="620">
+</div>
+
+File search is off until you say yes. Flitbar then remembers the names of your files, not what is in them, and the list never leaves your PC.
+
 ## Goals
 
 | | Target | Measured |
 |---|---|---|
-| Hotkey to visible window | under 16 ms | 13.2 ms median, 17.9 ms p95 |
-| Results after a keystroke | under 10 ms | 1.5 ms median, 2.2 ms p95 |
-| Private memory | under 50 MB | 62 MB, not there yet |
-| CPU while hidden | 0 % | about 0.3 % of one core over 5 s |
+| Hotkey to visible window | under 16 ms | 15 ms median, 18 ms p95 |
+| Results after a keystroke | under 10 ms | 2.8 ms median, 5.8 ms p95 |
+| File results | under 20 ms | 6 to 16 ms among 446,000 files, drawn as soon as they are there |
+| Private memory | under 50 MB | 33 to 50 MB with 512,000 files indexed |
+| CPU while hidden | 0 % | 0 % over 5 s |
 | Telemetry | none | none |
 
-Measured with `flitbar --bench` on a Ryzen 5 5600G and an RTX 2060 at 144 Hz, without file search. The first row runs from a real key press until Windows has composed the window; the screen adds its own delay.
+Measured with `flitbar --bench` on a Ryzen 5 5600G and an RTX 2060 at 144 Hz with 100 % scaling, the file rows with `--example measure` and the real drives of that PC. The first row runs from a real key press until Windows has composed the window; the screen adds its own delay.
 
 ## Roadmap
 
@@ -51,13 +58,15 @@ Measured with `flitbar --bench` on a Ryzen 5 5600G and an RTX 2060 at 144 Hz, wi
 - [x] Calculator
 - [x] Three looks: glass, neutral and compact
 - [x] Installer without administrator rights, start with Windows
+- [x] A welcome for the first start, and a settings window
 - [ ] Updates from inside Flitbar
 - [ ] Screen reader support
 
 **0.2: files**
 
-- [ ] File index read straight from NTFS and kept current while you work
-- [ ] Several drives and USB sticks, with drives and folders you can exclude
+- [x] File names of all built-in drives, kept current while you work
+- [x] Drives and folders you can switch off or leave out
+- [ ] USB sticks and external disks (built, not tested with a real one yet)
 - [ ] Take the place of the Windows search icon and <kbd>Win</kbd>+<kbd>S</kbd>, optional and reversible
 
 **0.3: for developers**
@@ -83,7 +92,7 @@ cd flitbar
 cargo run --release
 ```
 
-Flitbar then waits in the background for <kbd>Alt</kbd>+<kbd>Space</kbd>. Type `settings` to change the hotkey and the look, or `quit` to end it. `packaging\build.ps1` builds the installer, it needs [Inno Setup 6](https://jrsoftware.org/isinfo.php).
+Flitbar then waits in the background for <kbd>Alt</kbd>+<kbd>Space</kbd>. Type `settings` for the hotkey, the look and the drives, or `quit` to end it. `packaging\build.ps1` builds the installer, it needs [Inno Setup 6](https://jrsoftware.org/isinfo.php).
 
 Ideas and bug reports are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md).
 

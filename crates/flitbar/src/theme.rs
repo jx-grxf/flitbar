@@ -60,6 +60,8 @@ pub struct Theme {
     pub line: D2D1_COLOR_F,
     pub accent: D2D1_COLOR_F,
     pub selection: D2D1_COLOR_F,
+    /// Text on the accent colour.
+    pub on_accent: D2D1_COLOR_F,
 }
 
 fn rgba(rgb: u32, a: f32) -> D2D1_COLOR_F {
@@ -69,8 +71,16 @@ fn rgba(rgb: u32, a: f32) -> D2D1_COLOR_F {
 
 impl Theme {
     pub fn current(look: Look) -> Self {
+        Self::new(look, personalize(w!("EnableTransparency")))
+    }
+
+    /// For windows that never show what is behind them.
+    pub fn solid(look: Look) -> Self {
+        Self::new(look, false)
+    }
+
+    fn new(look: Look, glass: bool) -> Self {
         let dark = !personalize(w!("AppsUseLightTheme"));
-        let glass = personalize(w!("EnableTransparency"));
         let accent = match look {
             Look::Neutral if dark => lighter(windows_accent()),
             Look::Neutral => windows_accent(),
@@ -78,6 +88,9 @@ impl Theme {
             Look::Glass | Look::Compact => 0xD9540B,
         };
         let selection = rgba(accent, if dark { 0.22 } else { 0.16 });
+        // White is hard to read on light colours such as yellow.
+        let brightness = (accent >> 16 & 0xFF) * 3 + (accent >> 8 & 0xFF) * 6 + (accent & 0xFF);
+        let on_accent = rgba(if brightness > 1500 { 0x1A1B20 } else { 0xFFFFFF }, 1.0);
         if dark {
             Self {
                 dark,
@@ -88,6 +101,7 @@ impl Theme {
                 line: rgba(0xFFFFFF, 0.09),
                 accent: rgba(accent, 1.0),
                 selection,
+                on_accent,
             }
         } else {
             Self {
@@ -99,6 +113,7 @@ impl Theme {
                 line: rgba(0x000000, 0.09),
                 accent: rgba(accent, 1.0),
                 selection,
+                on_accent,
             }
         }
     }

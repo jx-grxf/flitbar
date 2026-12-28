@@ -1,10 +1,11 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flitbar_core::field::{Move, TextField};
 use flitbar_core::settings::{Hotkey, Settings};
+use flitbar_index::{FileQuery, Speed};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -18,15 +19,17 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey, VIRTUAL_KEY,
-    VK_A, VK_BACK, VK_C, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT,
-    VK_SHIFT, VK_UP, VK_V, VK_X,
+    GetKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
+    UnregisterHotKey, VIRTUAL_KEY, VK_A, VK_BACK, VK_C, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME,
+    VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP, VK_V, VK_X,
 };
 use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result, w};
 
 use crate::catalog::{self, Loaded, Pixels};
+use crate::files::Files;
+use crate::panel::{self, Page};
 use crate::render::{Renderer, View};
 use crate::search::{Action, Command, Row, Search};
 use crate::store::Store;
@@ -40,7 +43,10 @@ pub const HIDE: u32 = WM_APP + 1;
 /// Posted by `flitbar --quit`, which the installer uses.
 pub const QUIT: u32 = WM_APP + 4;
 const LOADED: u32 = WM_APP + 2;
-const CHECK_SETTINGS: u32 = WM_APP + 3;
+/// Posted when the settings on disk changed.
+pub const CHECK_SETTINGS: u32 = WM_APP + 3;
+/// Sent to free the hotkey while a new one is chosen, and to take it back.
+pub const HOTKEY_PAUSE: u32 = WM_APP + 5;
 
 const HOTKEY: i32 = 1;
 const CARET: usize = 1;
@@ -64,6 +70,12 @@ struct App {
     origin: POINT,
     search: Search,
     icons: HashMap<String, Pixels>,
+    /// Icons of files that were asked for, so none is loaded twice.
+    icons_asked: HashSet<String>,
+    files: Option<Files>,
+    /// The number of the newest file search.
+    file_search: usize,
+    home: String,
     field: TextField,
     rows: Vec<Row>,
     selected: usize,
@@ -95,6 +107,8 @@ pub fn run(bench: Option<Bench>) -> Result<()> {
         Some(Ok(settings)) => (settings, None),
         None => (Settings::default(), None),
     };
+    // A file with a mistake must not be replaced by the defaults.
+    let broken = notice.is_some();
     let (bench, driver) = match bench {
         Some((hotkey, events, driver)) => {
             settings.hotkey = hotkey;
@@ -115,6 +129,10 @@ pub fn run(bench: Option<Bench>) -> Result<()> {
         origin: POINT::default(),
         search: Search::new(history),
         icons: HashMap::new(),
+        icons_asked: HashSet::new(),
+        files: None,
+        file_search: 0,
+        home: std::env::var("USERPROFILE").unwrap_or_default(),
         field: TextField::default(),
         rows: Vec::new(),
         selected: 0,
@@ -128,6 +146,7 @@ pub fn run(bench: Option<Bench>) -> Result<()> {
         bench,
     };
     app.search.repository_hint = open::repository_hint(app.settings.editor.as_deref());
+    app.start_files();
     app.style_window();
     app.place();
     app.prepare();
@@ -135,13 +154,9 @@ pub fn run(bench: Option<Bench>) -> Result<()> {
     if let Err(message) = app.register_hotkey() {
         notice = Some(message);
     }
-    if let Some(store) = app.store.as_ref().filter(|store| !store.settings.exists()) {
-        // The first start. Someone who has never used a launcher needs to know how to get back here.
-        let _ = store.save_settings(&app.settings);
-        app.settings_seen = store.settings_changed();
-        notice = notice.or_else(|| {
-            Some(format!("Flitbar is ready. Press {} at any time to open it, Esc to close it", app.settings.hotkey))
-        });
+    if app.store.is_some() && !app.settings.welcomed && !broken {
+        // Someone who has never used a launcher needs to know how to open it.
+        app.open_panel(Page::Hello, notice.take());
     }
     if let Some(text) = notice {
         app.show();
@@ -223,6 +238,13 @@ impl App {
             WM_ACTIVATE if wparam.0 & 0xFFFF == WA_INACTIVE as usize => self.hide(),
             LOADED => self.take_loaded(),
             CHECK_SETTINGS => self.reload_settings(),
+            HOTKEY_PAUSE if wparam.0 == 1 => {
+                // SAFETY: our own window and id.
+                let _ = unsafe { UnregisterHotKey(Some(self.window), HOTKEY) };
+            }
+            HOTKEY_PAUSE => {
+                let _ = self.register_hotkey();
+            }
             WM_CHAR => self.character(wparam.0 as u16),
             // The hint of the selected row follows Ctrl and Shift.
             WM_KEYDOWN | WM_KEYUP if [VK_CONTROL.0, VK_SHIFT.0].contains(&(wparam.0 as u16)) => {
@@ -252,6 +274,12 @@ impl App {
                 self.theme = Theme::current(self.settings.look);
                 self.style_window();
                 self.draw();
+                return None;
+            }
+            WM_DEVICECHANGE if [DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE].contains(&(wparam.0 as u32)) => {
+                if let Some(files) = &self.files {
+                    files.drives_changed();
+                }
                 return None;
             }
             WM_DISPLAYCHANGE => {
@@ -285,18 +313,10 @@ impl App {
 
     fn register_hotkey(&self) -> std::result::Result<(), String> {
         let hotkey = self.settings.hotkey;
-        let mut modifiers = MOD_NOREPEAT;
-        for (held, modifier) in
-            [(hotkey.ctrl, MOD_CONTROL), (hotkey.alt, MOD_ALT), (hotkey.shift, MOD_SHIFT), (hotkey.win, MOD_WIN)]
-        {
-            if held {
-                modifiers |= modifier;
-            }
-        }
         // SAFETY: our own window and id; removing a hotkey that is not registered just fails.
         unsafe {
             let _ = UnregisterHotKey(Some(self.window), HOTKEY);
-            RegisterHotKey(Some(self.window), HOTKEY, modifiers, hotkey.key.into())
+            RegisterHotKey(Some(self.window), HOTKEY, modifiers(hotkey) | MOD_NOREPEAT, hotkey.key.into())
         }
         .map_err(|_| format!("Another app uses {hotkey}. Type \u{201C}settings\u{201D} to choose a different hotkey"))
     }
@@ -350,6 +370,9 @@ impl App {
             }
             let _ = PostMessageW(Some(self.window), CHECK_SETTINGS, WPARAM(0), LPARAM(0));
         }
+        if let Some(files) = &self.files {
+            files.shown();
+        }
         if self.scanned.elapsed() > RESCAN_AFTER {
             self.scan();
         }
@@ -368,9 +391,62 @@ impl App {
         self.prepare();
     }
 
+    fn start_files(&mut self) {
+        let Some(store) = &self.store else { return };
+        let (sender, window) = (self.loaded.0.clone(), self.window.0 as isize);
+        let files = Files::start(store.index.clone(), move |number, hits| {
+            if sender.send(Loaded::Files(number, hits)).is_ok() {
+                // SAFETY: posting to a window that is gone fails without side effects.
+                let _ = unsafe { PostMessageW(Some(HWND(window as _)), LOADED, WPARAM(0), LPARAM(0)) };
+            }
+        });
+        files.configure(&self.settings.files, Speed::Gentle);
+        self.files = Some(files);
+    }
+
+    /// Starts the file search for the current text. Old results that still fit stay until the new ones come,
+    /// so the list does not flicker.
+    fn search_files(&mut self) {
+        let Some(files) = self.files.as_ref().filter(|_| self.settings.files.enabled) else {
+            return self.search.files.clear();
+        };
+        let text = self.field.text();
+        let query = if text.starts_with(':') { None } else { FileQuery::new(text, &self.home) };
+        match &query {
+            Some(query) => self.search.files.retain(|hit| query.may_match(&hit.path)),
+            None => self.search.files.clear(),
+        }
+        self.file_search = files.search(query);
+    }
+
+    fn load_file_icons(&mut self) {
+        // Every program has an icon of its own, which adds up over weeks.
+        const MOST: usize = 500;
+        if self.icons_asked.len() > MOST {
+            self.icons.retain(|key, _| !self.icons_asked.contains(key));
+            self.icons_asked.clear();
+        }
+        let mut wanted = Vec::new();
+        for row in &self.rows {
+            if let (Action::File { path, .. }, Some(key)) = (&row.action, row.icon_key())
+                && self.icons_asked.insert(key.clone())
+            {
+                wanted.push((key, path.clone()));
+            }
+        }
+        if !wanted.is_empty() {
+            let (window, sender) = (self.window.0 as isize, self.loaded.0.clone());
+            catalog::load_icons(window, LOADED, self.icon_size(), wanted, sender);
+        }
+    }
+
+    fn icon_size(&self) -> i32 {
+        (32.0 * self.scale.max(1.0)).round() as i32
+    }
+
     fn scan(&mut self) {
         self.scanned = Instant::now();
-        let size = (32.0 * self.scale.max(1.0)).round() as i32;
+        let size = self.icon_size();
         let known = self.icons.keys().cloned().collect();
         catalog::load(self.window.0 as isize, LOADED, size, known, self.loaded.0.clone());
     }
@@ -385,8 +461,14 @@ impl App {
                     redraw |= self.selected == 0;
                 }
                 Loaded::Icon(target, pixels) => {
-                    redraw |= self.rows.iter().any(|row| row.id() == Some(target.as_str()));
+                    redraw |= self.rows.iter().any(|row| row.icon_key().as_ref() == Some(&target));
                     self.icons.insert(target, pixels);
+                }
+                Loaded::Files(number, hits) => {
+                    if number == self.file_search && self.search.files != hits {
+                        self.search.files = hits;
+                        redraw = true;
+                    }
                 }
                 Loaded::Failed(message) => {
                     self.show();
@@ -396,9 +478,12 @@ impl App {
             }
         }
         if redraw && self.armed.is_none() && !self.rows.iter().any(Row::is_note) {
-            let selected = self.selected;
-            self.update();
-            self.selected = selected.min(self.rows.len().saturating_sub(1));
+            // Results that come late must not change what Enter opens once someone has moved the selection.
+            let chosen = self.rows.get(self.selected).filter(|_| self.selected > 0).map(|row| row.action.clone());
+            self.fill_rows();
+            self.selected =
+                chosen.and_then(|action| self.rows.iter().position(|row| row.action == action)).unwrap_or(0);
+            self.resize();
             self.draw();
         }
     }
@@ -418,6 +503,9 @@ impl App {
 
     fn apply(&mut self, settings: Settings) {
         let hotkey_changed = settings.hotkey != self.settings.hotkey;
+        if let Some(files) = self.files.as_ref().filter(|_| settings.files != self.settings.files) {
+            files.configure(&settings.files, Speed::Fast);
+        }
         self.search.repository_hint = open::repository_hint(settings.editor.as_deref());
         self.settings = settings;
         self.metrics = Metrics::new(self.settings.look);
@@ -438,10 +526,16 @@ impl App {
         self.draw();
     }
 
+    fn fill_rows(&mut self) {
+        self.rows = self.search.rows(self.field.text(), self.settings.start, self.metrics.rows, now());
+        self.load_file_icons();
+    }
+
     fn update(&mut self) {
         self.armed = None;
         self.selected = 0;
-        self.rows = self.search.rows(self.field.text(), self.settings.start, self.metrics.rows, now());
+        self.search_files();
+        self.fill_rows();
         self.resize();
         self.draw();
     }
@@ -465,6 +559,11 @@ impl App {
             let row = self.rows.get(self.selected);
             let view = View {
                 text: self.field.text(),
+                placeholder: if self.settings.files.enabled {
+                    "Search apps, projects and files"
+                } else {
+                    "Search apps and projects"
+                },
                 cursor,
                 selection,
                 caret: self.caret,
@@ -610,6 +709,14 @@ impl App {
             Action::Repository(path) if ctrl => self.start(move || open::terminal(&path)),
             Action::Repository(path) if shift => self.start(move || open::shell(&path, false)),
             Action::Repository(path) => self.start(move || open::repository(&path, editor.as_deref())),
+            Action::File { path, folder: true } if ctrl => self.start(move || open::terminal(&path)),
+            Action::File { path, folder: false } if ctrl => {
+                if let Err(error) = open::copy(self.window, &path) {
+                    return self.note(&error.message());
+                }
+            }
+            Action::File { path, .. } if shift => self.start(move || open::reveal(&path)),
+            Action::File { path, .. } => self.start(move || open::shell(&path, false)),
             Action::Web(text) => self.start(move || open::shell(&open::web_search(&text), false)),
         }
         if let Some(id) = row.id() {
@@ -634,12 +741,32 @@ impl App {
         });
     }
 
+    fn open_panel(&mut self, page: Page, problem: Option<String>) {
+        let (Some(store), Some(files)) = (self.store.clone(), self.files.clone()) else { return };
+        if let Err(error) = panel::open(self.window, store, files, page, problem) {
+            self.show();
+            self.note(&error.message());
+        }
+    }
+
     fn command(&mut self, command: Command) {
         let mut settings = self.settings.clone();
         match command {
             Command::Look(look) => settings.look = look,
             Command::Start(start) => settings.start = start,
-            Command::Settings => {}
+            Command::Settings => {
+                self.hide();
+                return self.open_panel(Page::General, None);
+            }
+            Command::IndexAgain => {
+                let Some(files) = self.files.as_ref().filter(|_| settings.files.enabled) else {
+                    self.hide();
+                    return self.open_panel(Page::Files, None);
+                };
+                files.rebuild();
+                self.field.clear();
+                return self.note("Reading your drives again. You can go on searching");
+            }
             Command::Autostart(on) => {
                 let message = match autostart::set(on) {
                     Ok(()) if on => "Flitbar now starts with Windows".to_owned(),
@@ -660,23 +787,22 @@ impl App {
             }
         }
         if let Some(store) = &self.store {
-            if (settings != self.settings || !store.settings.exists())
+            if settings != self.settings
                 && let Err(error) = store.save_settings(&settings)
             {
                 return self.note(&format!("Settings: {error}"));
             }
             self.settings_seen = store.settings_changed();
-            if command == Command::Settings {
-                let path = store.settings.to_string_lossy().into_owned();
-                self.start(move || {
-                    std::process::Command::new("notepad.exe").arg(path).spawn().map(drop).map_err(|e| e.to_string())
-                });
-                return self.hide();
-            }
         }
         self.field.clear();
         self.apply(settings);
     }
+}
+
+pub fn modifiers(hotkey: Hotkey) -> HOT_KEY_MODIFIERS {
+    let all = [(hotkey.ctrl, MOD_CONTROL), (hotkey.alt, MOD_ALT), (hotkey.shift, MOD_SHIFT), (hotkey.win, MOD_WIN)];
+    let held = all.iter().filter(|(held, _)| *held);
+    held.fold(HOT_KEY_MODIFIERS(0), |sum, (_, modifier)| sum | *modifier)
 }
 
 fn held(key: VIRTUAL_KEY) -> bool {
