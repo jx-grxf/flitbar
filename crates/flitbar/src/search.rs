@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use flitbar_core::features::{Feature, Features};
+use flitbar_core::filter::Filter;
 use flitbar_core::history::History;
 use flitbar_core::language::{fill, tr};
 use flitbar_core::matching::{Query, Scorer};
@@ -17,7 +18,6 @@ use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BC
 use crate::blockers::Blocker;
 use crate::catalog::{Entry, Kind, has_picture, icon_key, picture_key};
 use crate::clipboard::{self, Clip, Clips, Content, kind};
-use crate::filter::Filter;
 use crate::ports;
 use crate::switcher::Open;
 use crate::system::{TASKS, Task};
@@ -30,6 +30,7 @@ pub enum Command {
     IndexAgain,
     Shelf,
     Clipboard,
+    ClearClipboard,
     Features,
     Settings,
     Taskbar,
@@ -37,7 +38,8 @@ pub enum Command {
 }
 
 /// Name, other words people try, in English and German, and what it does.
-const COMMANDS: [(&str, &str, Command); 14] = [
+const COMMANDS: [(&str, &str, Command); 15] = [
+    ("Clear clipboard history", "Zwischenablage Verlauf leeren löschen", Command::ClearClipboard),
     ("Look: Glass", "Aussehen Glas", Command::Look(Look::Glass)),
     ("Look: Neutral", "Aussehen Windows", Command::Look(Look::Neutral)),
     ("Look: Compact", "Aussehen Kompakt", Command::Look(Look::Compact)),
@@ -53,6 +55,16 @@ const COMMANDS: [(&str, &str, Command); 14] = [
     ("Replace Windows search", "Windows Suche ersetzen Taskleiste", Command::Taskbar),
     ("Quit Flitbar", "Beenden Exit", Command::Quit),
 ];
+
+/// What goes out of the clipboard history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Forget {
+    One(u64),
+    Pictures,
+    All,
+    /// Everything, and nothing new comes in.
+    SwitchOff,
+}
 
 /// What it is, and something to type for it.
 const EXAMPLES: [(&str, &str, Icon); 8] = [
@@ -88,6 +100,7 @@ pub enum Action {
     /// Something from the clipboard history.
     Paste(Arc<Clip>),
     CloseProgram(Blocker),
+    Forget(Forget),
     /// Starts the project in a folder with this command.
     Start {
         path: String,
@@ -430,6 +443,25 @@ impl Search {
         self.found = rows.len();
         self.skip = self.skip.min(self.found.saturating_sub(limit));
         rows.into_iter().skip(self.skip).take(limit).collect()
+    }
+
+    /// What can be done with the history, starting with the entry that was selected.
+    pub fn clip_menu(&self, selected: Option<&Clip>) -> Vec<Row> {
+        let row = |title: &str, detail, glyph, forget| {
+            Row::new(title.into(), detail, tr("Run"), Icon::Glyph(glyph), Action::Forget(forget))
+        };
+        let clips = || self.clips.find("");
+        let pictures = clips().filter(|clip| matches!(clip.content, Content::Picture { .. })).count();
+        let mut rows = Vec::new();
+        if let Some(clip) = selected {
+            rows.push(row(tr("Remove this entry"), clip.title(), '\u{E711}', Forget::One(clip.id)));
+        }
+        if pictures > 0 {
+            rows.push(row(tr("Remove all pictures"), pictures.to_string(), '\u{E8B9}', Forget::Pictures));
+        }
+        rows.push(row(tr("Clear the history"), fill("{} items", &[&clips().count()]), '\u{E74D}', Forget::All));
+        rows.push(row(tr("Clear it and switch it off"), String::new(), '\u{E7E8}', Forget::SwitchOff));
+        rows
     }
 
     /// The ones that were used most first, then by name.
@@ -898,6 +930,20 @@ mod tests {
         let (settings, count) = titles(Filter::Settings, "", 8);
         assert_eq!((settings.len(), settings[0].as_str(), count), (8, "Bluetooth", 26));
         assert_eq!(titles(Filter::Apps, "zzz", 8).0, ["Nothing found"]);
+    }
+
+    #[test]
+    fn the_menu_of_the_history_offers_what_is_possible() {
+        let mut search = search();
+        search.clips.add(Clip::new(Content::Text("first".into())));
+        let offered = |search: &Search, selected: Option<&Clip>| {
+            search.clip_menu(selected).into_iter().map(|row| row.action).collect::<Vec<_>>()
+        };
+        let clip = search.clips.find("").next().unwrap().clone();
+        let expected = [Forget::One(clip.id), Forget::All, Forget::SwitchOff].map(Action::Forget);
+        assert_eq!(offered(&search, Some(&clip)), expected);
+        search.clips.add(Clip::new(Content::Picture { png: vec![1], width: 1, height: 1 }));
+        assert_eq!(offered(&search, None)[0], Action::Forget(Forget::Pictures));
     }
 
     #[test]

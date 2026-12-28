@@ -1,6 +1,7 @@
 //! What is on each page and where. No Windows calls, so it can be tested.
 
 use flitbar_core::features::{ALL, Feature};
+use flitbar_core::filter::{self, Filter};
 use flitbar_core::language::{self, Language, fill, tr};
 use flitbar_core::settings::{Look, Settings, Start};
 use flitbar_core::updates::{Channel, Status, Version, highlights};
@@ -80,6 +81,7 @@ pub enum Action {
     /// Plays a feature in the showcase.
     Show(Feature),
     Feature(Feature, bool),
+    ShowFilter(Filter, bool),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -313,6 +315,24 @@ impl Builder {
         self.switch(tr("Show what you use most"), tr("Below the empty search bar"), on, Action::Start(other));
     }
 
+    /// Which kinds are below the bar.
+    fn filters(&mut self, facts: &Facts) {
+        let on = facts.settings.features.has(Feature::Filters);
+        let detail = tr("Choose which ones. Tab goes through them");
+        self.switch(tr("Kinds below the bar"), detail, on, Action::Feature(Feature::Filters, !on));
+        if !on {
+            return;
+        }
+        for pair in filter::ALL.chunks(2) {
+            let switch = |&filter: &Filter| {
+                let on = !facts.settings.hidden_filters.contains(&filter);
+                let part = Part::Switch { text: filter.name().into(), detail: String::new(), on };
+                (part, Some(Action::ShowFilter(filter, !on)))
+            };
+            self.row(44.0, 8.0, pair.iter().map(switch).collect());
+        }
+    }
+
     fn drives(&mut self, facts: &Facts) {
         for drive in &facts.drives {
             let letter = drive.root.trim_end_matches('\\');
@@ -480,8 +500,9 @@ fn settings(facts: &Facts) -> Vec<Item> {
         Page::Look => {
             page.title(tr("Look"), false);
             page.looks(facts.settings.look);
-            page.start(facts.settings.start);
             page.text(tr("Light or dark follows the Windows setting."), 1, false);
+            page.start(facts.settings.start);
+            page.filters(facts);
         }
         Page::Features => features(&mut page, facts),
         Page::Files => files(&mut page, facts),

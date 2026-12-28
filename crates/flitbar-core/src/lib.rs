@@ -5,6 +5,7 @@ pub mod color;
 pub mod convert;
 pub mod features;
 pub mod field;
+pub mod filter;
 pub mod history;
 pub mod language;
 pub mod matching;

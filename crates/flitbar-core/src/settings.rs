@@ -4,7 +4,8 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::features::Features;
+use crate::features::{Feature, Features};
+use crate::filter::{self, Filter};
 use crate::language::Language;
 use crate::updates::Channel;
 
@@ -73,6 +74,9 @@ pub struct Settings {
     pub hotkey: Hotkey,
     pub look: Look,
     pub start: Start,
+    /// Kinds that are not shown below the bar.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden_filters: Vec<Filter>,
     /// Whether there is an icon next to the clock.
     pub tray: bool,
     /// Program that opens repositories. Without it Flitbar looks for VS Code.
@@ -93,6 +97,7 @@ impl Default for Settings {
             hotkey: Hotkey { alt: true, ..Hotkey::plain(0x20) },
             look: Look::default(),
             start: Start::default(),
+            hidden_filters: Vec::new(),
             tray: true,
             editor: None,
             files: Files::default(),
@@ -106,6 +111,18 @@ impl Default for Settings {
 impl Settings {
     pub fn from_toml(text: &str) -> Result<Self, String> {
         toml::from_str(text).map_err(|error| error.to_string())
+    }
+
+    pub fn show_filter(&mut self, filter: Filter, on: bool) {
+        self.hidden_filters.retain(|&hidden| hidden != filter);
+        if !on {
+            self.hidden_filters.push(filter);
+        }
+    }
+
+    /// Whether there is anything below the bar to choose from.
+    pub fn has_filters(&self) -> bool {
+        self.features.has(Feature::Filters) && filter::ALL.iter().any(|filter| !self.hidden_filters.contains(filter))
     }
 
     pub fn to_toml(&self) -> String {
@@ -203,6 +220,20 @@ impl fmt::Display for Hotkey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kinds_can_be_hidden() {
+        let mut settings = Settings::default();
+        assert!(settings.has_filters() && !settings.to_toml().contains("hidden"));
+        settings.show_filter(Filter::Windows, false);
+        settings.show_filter(Filter::Windows, false);
+        let read = Settings::from_toml(&settings.to_toml()).unwrap();
+        assert_eq!(read.hidden_filters, [Filter::Windows]);
+        filter::ALL.into_iter().for_each(|filter| settings.show_filter(filter, false));
+        assert!(!settings.has_filters());
+        settings.show_filter(Filter::Apps, true);
+        assert!(settings.has_filters());
+    }
 
     #[test]
     fn hotkeys_survive_a_round_trip() {
