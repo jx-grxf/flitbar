@@ -1,5 +1,6 @@
 //! Apps and git repositories, collected on a background thread.
 
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
@@ -8,11 +9,14 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW, HBITMAP,
     ReleaseDC,
 };
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+};
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItemImageFactory, KF_FLAG_DEFAULT,
-    SHCreateItemFromParsingName, SHGetKnownFolderItem, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, SIIGBF,
-    SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
+    BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, ISharedBitmap, IShellItem, IShellItemImageFactory,
+    IThumbnailCache, KF_FLAG_DEFAULT, LocalThumbnailCache, SHCreateItemFromParsingName, SHGetKnownFolderItem, SIGDN,
+    SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, SIIGBF, SIIGBF_ICONONLY, WTS_EXTRACT, WTS_INCACHEONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::{HSTRING, Interface, Result};
@@ -63,10 +67,10 @@ pub enum Loaded {
     Blockers(std::result::Result<Vec<crate::blockers::Blocker>, String>),
     /// What is inside the file of the preview with this number.
     Preview(u64, crate::preview::Content),
-    /// Text that was just copied.
-    Clip(String),
+    /// What was just copied.
+    Clip(crate::clipboard::Clip),
     /// There is a newer Flitbar.
-    Update(flitbar_core::updates::Release),
+    Update,
     /// Something the user started did not work.
     Failed(String),
 }
@@ -208,7 +212,12 @@ pub fn load_icons(window: isize, message: u32, icon_size: i32, wanted: Vec<(Stri
             return;
         }
         for (key, path) in wanted {
-            if let Ok(pixels) = icon(&path, icon_size)
+            let pixels = if key.starts_with(PICTURE) {
+                thumbnail(&path, icon_size * 2).map(|pixels| square(&pixels, icon_size as u32))
+            } else {
+                icon(&path, icon_size)
+            };
+            if let Ok(pixels) = pixels
                 && sender.send(Loaded::Icon(key, pixels)).is_ok()
             {
                 // SAFETY: posting to a window that is gone fails without side effects.
@@ -224,9 +233,65 @@ fn icon(path: &str, size: i32) -> Result<Pixels> {
     picture(path, size, SIIGBF_ICONONLY)
 }
 
-/// A small picture of what is in the file, if Windows knows how to make one.
+/// A picture of what is in the file, if Windows knows how to make one.
+///
+/// Windows makes it in a process of its own. The codec for HEIC would cost Flitbar more than 200 MB for good.
 pub fn thumbnail(path: &str, size: i32) -> Result<Pixels> {
-    picture(path, size, SIIGBF_THUMBNAILONLY)
+    const LARGEST: i32 = 1024;
+    let cloud = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0 | FILE_ATTRIBUTE_OFFLINE.0;
+    let attributes = std::fs::metadata(path).map(|about| about.file_attributes()).unwrap_or_default();
+    // Files in the cloud must not be downloaded for this.
+    let how = if attributes & cloud == 0 { WTS_EXTRACT } else { WTS_INCACHEONLY };
+    // SAFETY: COM is initialised on this thread. The bitmap belongs to `shared`, which outlives the copy.
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
+        let cache: IThumbnailCache = CoCreateInstance(&LocalThumbnailCache, None, CLSCTX_INPROC_SERVER)?;
+        let mut shared: Option<ISharedBitmap> = None;
+        cache.GetThumbnail(&item, size.min(LARGEST) as u32, how, Some(&mut shared), None, None)?;
+        let shared = shared.ok_or_else(windows::core::Error::from_thread)?;
+        copy_pixels(shared.GetSharedBitmap()?).ok_or_else(windows::core::Error::from_thread)
+    }
+}
+
+/// Files whose content says more than the icon of their program.
+pub fn has_picture(path: &str) -> bool {
+    const KINDS: [&str; 20] = [
+        "jpg", "jpeg", "png", "heic", "heif", "webp", "avif", "bmp", "gif", "tif", "tiff", "mp4", "mov", "mkv", "avi",
+        "webm", "wmv", "m4v", "pdf", "svg",
+    ];
+    KINDS.contains(&flitbar_core::tools::extension(path).as_str())
+}
+
+/// Where the small picture of a file is kept.
+pub fn picture_key(path: &str) -> String {
+    format!("{PICTURE}{path}")
+}
+
+/// No path starts like this.
+pub const PICTURE: &str = "picture:";
+
+/// The middle of a picture as a square of `size`, each pixel the average of what it covers.
+pub fn square(picture: &Pixels, size: u32) -> Pixels {
+    let side = picture.width.min(picture.height);
+    let size = size.min(side).max(1);
+    let (left, top) = ((picture.width - side) / 2, (picture.height - side) / 2);
+    let mut data = Vec::with_capacity((size * size * 4) as usize);
+    let part = |index: u32| (index * side / size, ((index + 1) * side / size).max(index * side / size + 1));
+    for (y, y_end) in (0..size).map(part) {
+        for (x, x_end) in (0..size).map(part) {
+            let mut sum = [0u32; 4];
+            for row in top + y..top + y_end {
+                let start = ((row * picture.width + left + x) * 4) as usize;
+                let end = ((row * picture.width + left + x_end) * 4) as usize;
+                for pixel in picture.data[start..end].as_chunks::<4>().0 {
+                    (0..4).for_each(|channel| sum[channel] += u32::from(pixel[channel]));
+                }
+            }
+            let count = (y_end - y) * (x_end - x);
+            data.extend(sum.map(|sum| (sum / count) as u8));
+        }
+    }
+    Pixels { width: size, height: size, data }
 }
 
 fn picture(path: &str, size: i32, what: SIIGBF) -> Result<Pixels> {
@@ -252,7 +317,7 @@ fn premultiply(data: &mut [u8]) {
     }
 }
 
-fn copy_pixels(bitmap: HBITMAP) -> Option<Pixels> {
+pub fn copy_pixels(bitmap: HBITMAP) -> Option<Pixels> {
     let mut info = BITMAP::default();
     // SAFETY: `info` has the size passed along; `data` holds width * height * 4 bytes, which is what
     // a 32 bit image of that size needs. The device context is released again.
@@ -298,6 +363,17 @@ mod tests {
         let keys = [(r"C:\a.PDF", false), (r"C:\x.y\b", false), (r"C:\c.d", true), (r"C:\t.exe", false)];
         let keys = keys.map(|(path, folder)| icon_key(path, folder));
         assert_eq!(keys, ["*.pdf", "*", "folder", r"C:\t.exe"]);
+    }
+
+    #[test]
+    fn small_pictures_show_the_middle() {
+        // Two pixels of black, a square of grey levels, two pixels of black.
+        let row = |a: u8, b: u8| [0, a, b, 0].into_iter().flat_map(|value| [value; 4]).collect::<Vec<u8>>();
+        let picture = Pixels { width: 4, height: 2, data: [row(10, 20), row(30, 40)].concat() };
+        assert_eq!(square(&picture, 1).data, [25; 4]);
+        assert_eq!(square(&picture, 2).data, [[10; 4], [20; 4], [30; 4], [40; 4]].concat());
+        // Never larger than what is there.
+        assert_eq!(square(&picture, 64).width, 2);
     }
 
     #[test]

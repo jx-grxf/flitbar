@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
+use flitbar_core::language::tr;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, ID2D1Bitmap1,
 };
@@ -12,7 +13,8 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::core::{Result, w};
 
 use crate::canvas::{Canvas, width};
-use crate::catalog::Pixels;
+use crate::catalog::{PICTURE, Pixels};
+use crate::filter::Filter;
 use crate::preview::{Content, Preview};
 use crate::search::{Action, Icon, Row};
 use crate::theme::{Metrics, Theme};
@@ -42,6 +44,11 @@ pub struct View<'a> {
     pub icons: &'a HashMap<String, Pixels>,
     /// Below the only row, which is its file.
     pub preview: Option<&'a Preview>,
+    pub filters: &'a [Filter],
+    pub filter: Option<Filter>,
+    pub filter_hover: Option<Filter>,
+    /// Whether files can be previewed.
+    pub previews: bool,
 }
 
 struct Formats {
@@ -49,6 +56,7 @@ struct Formats {
     title: IDWriteTextFormat,
     detail: IDWriteTextFormat,
     glyph: IDWriteTextFormat,
+    small_glyph: IDWriteTextFormat,
     code: IDWriteTextFormat,
 }
 
@@ -56,6 +64,10 @@ pub struct Renderer {
     canvas: Canvas,
     formats: Formats,
     bitmaps: HashMap<String, ID2D1Bitmap1>,
+    /// From where to where the way to the preview is in the selected row.
+    pub link: Option<(f32, f32)>,
+    /// The kinds below the bar, from where to where.
+    pub chips: Vec<(Filter, f32, f32)>,
     /// The picture of the preview with this number.
     picture: Option<(u64, ID2D1Bitmap1)>,
 }
@@ -70,17 +82,28 @@ impl Renderer {
             title: canvas.format("Segoe UI Variable Text", metrics.title_size)?,
             detail: canvas.format("Segoe UI Variable Text", metrics.detail_size)?,
             glyph: canvas.format("Segoe Fluent Icons", metrics.icon * 0.62)?,
+            small_glyph: canvas.format("Segoe Fluent Icons", 14.0)?,
             code: canvas.format("Cascadia Mono", metrics.detail_size)?,
         };
         canvas.center(&formats.glyph)?;
+        canvas.center(&formats.small_glyph)?;
         canvas.trim(&formats.title)?;
         canvas.trim(&formats.detail)?;
-        Ok(Self { canvas, formats, bitmaps: HashMap::new(), picture: None })
+        Ok(Self { canvas, formats, bitmaps: HashMap::new(), link: None, chips: Vec::new(), picture: None })
+    }
+
+    /// Lets go of the small pictures, they may be others next time.
+    pub fn forget_pictures(&mut self) {
+        self.bitmaps.retain(|key, _| !key.starts_with(PICTURE));
     }
 
     pub fn draw(&mut self, view: &View) -> Result<()> {
         self.canvas.begin(view.theme);
-        let drawn = self.draw_bar(view).and_then(|()| self.draw_rows(view)).and_then(|()| self.draw_preview(view));
+        let drawn = self
+            .draw_bar(view)
+            .and_then(|()| self.draw_filters(view))
+            .and_then(|()| self.draw_rows(view))
+            .and_then(|()| self.draw_preview(view));
         self.canvas.end()?;
         drawn
     }
@@ -118,27 +141,85 @@ impl Renderer {
             let color = if view.gear { theme.accent } else { theme.muted };
             self.canvas.text_at(&layout, metrics.width - MARGIN - GEAR, 0.0, color);
         }
-        if !view.rows.is_empty() {
+        if !view.rows.is_empty() || metrics.filters > 0.0 {
             self.canvas.fill(0.0, metrics.bar - 1.0, metrics.width, metrics.bar, 0.0, theme.line);
+        }
+        Ok(())
+    }
+
+    fn draw_filters(&mut self, view: &View) -> Result<()> {
+        let (metrics, theme) = (view.metrics, view.theme);
+        self.chips.clear();
+        if view.filters.is_empty() {
+            return Ok(());
+        }
+        const ICON: f32 = 16.0;
+        const GAP: f32 = 6.0;
+        let (top, bottom) = (metrics.bar + 6.0, metrics.top() - 4.0);
+        let room = metrics.width - 2.0 * MARGIN;
+        let mut names = Vec::new();
+        for filter in view.filters {
+            let name = self.canvas.layout(filter.name(), &self.formats.detail, 200.0, bottom - top)?;
+            names.push((width(&name)?, name));
+        }
+        let count = names.len() as f32;
+        let fixed = count * (ICON + GAP);
+        // What is left goes evenly around the names. Without enough of it only the icons stay.
+        let around = |names: f32| ((room - fixed - names) / count).min(24.0);
+        let all = around(names.iter().map(|(width, _)| width).sum());
+        let named = all >= 10.0;
+        let around = if named { all } else { 18.0 };
+        let mut left = MARGIN;
+        for (&filter, (wide, name)) in view.filters.iter().zip(&names) {
+            let (chosen, hovered) = (view.filter == Some(filter), view.filter_hover == Some(filter));
+            let shown = named || chosen;
+            let right = left + around + ICON + if shown { GAP + wide } else { 0.0 };
+            if chosen || hovered {
+                let color = if chosen { theme.accent } else { theme.line };
+                self.canvas.fill(left, top, right, bottom, (bottom - top) / 2.0, color);
+            }
+            let color = match (chosen, hovered) {
+                (true, _) => theme.on_accent,
+                (_, true) => theme.text,
+                _ => theme.muted,
+            };
+            let glyph = self.canvas.layout(filter.glyph(), &self.formats.small_glyph, ICON, bottom - top)?;
+            self.canvas.text_at(&glyph, left + around / 2.0, top, color);
+            if shown {
+                self.canvas.text_at(name, left + around / 2.0 + ICON + GAP, top, color);
+            }
+            self.chips.push((filter, left, right));
+            left = right;
+        }
+        if !view.rows.is_empty() {
+            self.canvas.fill(0.0, metrics.top() - 1.0, metrics.width, metrics.top(), 0.0, theme.line);
         }
         Ok(())
     }
 
     fn draw_rows(&mut self, view: &View) -> Result<()> {
         let (metrics, theme) = (view.metrics, view.theme);
+        self.link = None;
         if !view.rows.is_empty() {
-            let top = metrics.bar + crate::theme::FOOT / 2.0 + view.highlight * metrics.row;
+            let top = metrics.top() + crate::theme::FOOT / 2.0 + view.highlight * metrics.row;
             let (right, bottom) = (metrics.width - MARGIN, top + metrics.row - 1.0);
             self.canvas.fade(view.appear);
             self.canvas.fill(MARGIN, top + 1.0, right, bottom, 8.0, theme.selection);
         }
         for (index, row) in view.rows.iter().enumerate() {
             let selected = index == view.selected;
+            let update = matches!(row.action, Action::ShowUpdate(_));
             // One after the other, and readable from the first frame.
             let there = (view.appear * (1.0 + 0.12 * view.rows.len() as f32) - 0.12 * index as f32).clamp(0.0, 1.0);
             let opacity = 0.35 + 0.65 * there;
             self.canvas.fade(opacity);
-            let top = metrics.bar + crate::theme::FOOT / 2.0 + index as f32 * metrics.row + (1.0 - there) * 6.0;
+            let top = metrics.top() + crate::theme::FOOT / 2.0 + index as f32 * metrics.row + (1.0 - there) * 6.0;
+            if update {
+                // It may be noticed, also while something else is selected.
+                let color = D2D1_COLOR_F { a: 0.16, ..theme.accent };
+                let (right, bottom) = (metrics.width - MARGIN, top + metrics.row - 1.0);
+                self.canvas.fill(MARGIN, top + 1.0, right, bottom, 8.0, color);
+            }
             let left = MARGIN + 10.0;
             self.draw_icon(view, row, left, top + (metrics.row - metrics.icon) / 2.0, selected, opacity)?;
 
@@ -162,12 +243,26 @@ impl Renderer {
             // Files often share a name, so the folder stays next to what Enter does. The same goes for what
             // is known about a project.
             let mut side_width = side_width;
+            if selected && view.previews && row.can_preview() {
+                let text = if view.preview.is_some() {
+                    format!("\u{2190}  {}", tr("Back"))
+                } else {
+                    format!("{}  \u{2192}", tr("Preview"))
+                };
+                let link = self.canvas.layout(&text, &self.formats.detail, 120.0, metrics.row)?;
+                let end = right - side_width - 18.0;
+                let start = end - width(&link)?;
+                self.canvas.text_at(&link, start, top, theme.accent);
+                self.link = Some((start - 8.0, end + 8.0));
+                side_width = right - start;
+            }
             let known = matches!(
                 row.action,
                 Action::File { .. }
                     | Action::Repository(_)
                     | Action::Start { .. }
                     | Action::Enable(_)
+                    | Action::ShowUpdate(_)
                     | Action::Paste(_)
             );
             if selected && known {
@@ -197,7 +292,7 @@ impl Renderer {
         let Some(content) = &preview.content else { return Ok(()) };
         let (metrics, theme) = (view.metrics, view.theme);
         let left = MARGIN + 10.0;
-        let top = metrics.bar + crate::theme::FOOT / 2.0 + metrics.row + 6.0;
+        let top = metrics.top() + crate::theme::FOOT / 2.0 + metrics.row + 6.0;
         let (width, height) = (metrics.width - 2.0 * left, metrics.height(metrics.rows) - top - left);
         let shown = preview.shown.value;
         self.canvas.fade(shown);
@@ -253,7 +348,8 @@ impl Renderer {
                 return Ok(());
             }
             Icon::Shell => {
-                let Some((id, pixels)) = row.icon_key().and_then(|id| view.icons.get(&id).map(|pixels| (id, pixels)))
+                let keys = [row.picture_key(), row.icon_key()].into_iter().flatten();
+                let Some((id, pixels)) = keys.filter_map(|id| view.icons.get(&id).map(|pixels| (id, pixels))).next()
                 else {
                     return Ok(());
                 };

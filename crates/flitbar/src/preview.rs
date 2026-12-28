@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::io::Read;
 use std::os::windows::fs::MetadataExt;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -11,19 +12,16 @@ use flitbar_core::tools::extension;
 use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
 use windows::Storage::StorageFile;
 use windows::Storage::Streams::InMemoryRandomAccessStream;
-use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory, WICBitmapDitherTypeNone,
-    WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
-};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS};
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-    CoUninitialize, IStream,
+    COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize, IStream,
 };
 use windows::Win32::System::WinRT::CreateStreamOverRandomAccessStream;
 use windows::core::{HSTRING, Result};
 
 use crate::catalog::{self, Pixels};
+use crate::clipboard::{self, Clip};
+use crate::images::{decode, unpack};
 
 pub enum Content {
     Picture(Pixels),
@@ -40,6 +38,12 @@ pub struct Preview {
     pub shown: flitbar_core::motion::Motion,
 }
 
+/// Where the content comes from.
+pub enum Source {
+    File(String),
+    Clip(Arc<Clip>),
+}
+
 static NEWEST: AtomicU64 = AtomicU64::new(0);
 
 impl Preview {
@@ -53,21 +57,40 @@ const LINES: usize = 60;
 const BYTES: u64 = 32 * 1024;
 
 /// Loads what is inside, up to `size` pixels wide or high. Slow, so call it on a thread of its own.
-pub fn load(number: u64, path: &str, size: i32) -> Option<Content> {
+pub fn load(number: u64, source: &Source, size: i32) -> Option<Content> {
     // With a held arrow key most files are only passed.
     std::thread::sleep(Duration::from_millis(50));
     if NEWEST.load(Ordering::Relaxed) != number {
         return None;
     }
-    let pdf = extension(path) == "pdf";
+    let path = match source {
+        Source::File(path) => Some(path.as_str()),
+        Source::Clip(clip) => clip.only_file(),
+    };
+    let pdf = path.is_some_and(|path| extension(path) == "pdf");
     // SAFETY: balanced below, and every COM object is gone by then.
     if unsafe { CoInitializeEx(None, if pdf { COINIT_MULTITHREADED } else { COINIT_APARTMENTTHREADED }) }.is_err() {
         return None;
     }
-    let content = look(path, size, pdf);
+    let content = match (path, source) {
+        (Some(path), _) => look(path, size, pdf),
+        (None, Source::Clip(clip)) => look_at_clip(clip),
+        (None, Source::File(_)) => return None,
+    };
     // SAFETY: matches the successful `CoInitializeEx` above.
     unsafe { CoUninitialize() };
     Some(content)
+}
+
+fn look_at_clip(clip: &Clip) -> Content {
+    match &clip.content {
+        clipboard::Content::Text(text) => Content::Text(start_of(text)),
+        clipboard::Content::Files(paths) => Content::Text(start_of(&paths.join("\n"))),
+        clipboard::Content::Picture { png, .. } => match unpack(png) {
+            Ok(pixels) => Content::Picture(pixels),
+            Err(_) => Content::Nothing(tr("No preview for this kind of file")),
+        },
+    }
 }
 
 fn look(path: &str, size: i32, pdf: bool) -> Content {
@@ -134,9 +157,13 @@ fn text(bytes: &[u8]) -> Option<String> {
             Err(_) => bytes.iter().map(|&byte| byte as char).collect(),
         }
     };
+    Some(start_of(&text))
+}
+
+fn start_of(text: &str) -> String {
     // Very long lines cost time and are cut off anyway.
     let lines = text.lines().take(LINES).map(|line| line.replace('\t', "    ").chars().take(300).collect::<String>());
-    Some(lines.collect::<Vec<_>>().join("\n"))
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 fn first_page(path: &str, size: i32) -> Result<Pixels> {
@@ -148,26 +175,9 @@ fn first_page(path: &str, size: i32) -> Result<Pixels> {
     options.SetDestinationWidth((area.Width * scale).round().max(1.0) as u32)?;
     options.SetDestinationHeight((area.Height * scale).round().max(1.0) as u32)?;
     page.RenderWithOptionsToStreamAsync(&stream, &options)?.join()?;
-    // SAFETY: COM is initialised on this thread, and the buffer has the size of the picture.
-    unsafe {
-        let stream: IStream = CreateStreamOverRandomAccessStream(&stream)?;
-        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let decoder = factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
-        let converter = factory.CreateFormatConverter()?;
-        converter.Initialize(
-            &decoder.GetFrame(0)?,
-            &GUID_WICPixelFormat32bppPBGRA,
-            WICBitmapDitherTypeNone,
-            None,
-            0.0,
-            WICBitmapPaletteTypeCustom,
-        )?;
-        let (mut width, mut height) = (0, 0);
-        converter.GetSize(&mut width, &mut height)?;
-        let mut data = vec![0; width as usize * height as usize * 4];
-        converter.CopyPixels(std::ptr::null(), width * 4, &mut data)?;
-        Ok(Pixels { width, height, data })
-    }
+    // SAFETY: COM is initialised on this thread.
+    let stream: IStream = unsafe { CreateStreamOverRandomAccessStream(&stream)? };
+    decode(&stream)
 }
 
 #[cfg(test)]
@@ -194,13 +204,14 @@ mod tests {
         let page = flitbar_core::tools::Page { width: 1, height: 2, jpeg: Vec::new() };
         std::fs::write(&path, flitbar_core::tools::pdf(&[page])).unwrap();
         let shown = Preview::new();
-        let content = load(shown.number, path.to_str().unwrap(), 400);
+        let source = Source::File(path.to_str().unwrap().to_owned());
+        let content = load(shown.number, &source, 400);
         std::fs::remove_file(&path).unwrap();
         let Some(Content::Picture(pixels)) = content else { panic!("no picture") };
         assert_eq!(pixels.height, 400);
         assert_eq!(pixels.data.len(), (pixels.width * 400 * 4) as usize);
         // Whoever moved on in the meantime needs no answer.
         let _newer = Preview::new();
-        assert!(load(shown.number, path.to_str().unwrap(), 400).is_none());
+        assert!(load(shown.number, &source, 400).is_none());
     }
 }

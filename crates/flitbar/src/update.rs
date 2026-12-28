@@ -39,7 +39,7 @@ pub fn version() -> Version {
 /// Asks GitHub, so never call this on the UI thread. Gives a release if there is a newer one.
 pub fn check(channel: Channel) -> Option<Release> {
     if let Ok(mut status) = STATUS.lock() {
-        if matches!(*status, Status::Checking | Status::Loading) {
+        if matches!(*status, Status::Checking | Status::Loading(..)) {
             return None;
         }
         *status = Status::Checking;
@@ -64,18 +64,24 @@ fn folder() -> Option<PathBuf> {
 }
 
 /// Downloads the installer, checks it and starts it. It ends this Flitbar and starts the new one.
-/// `step` hears how many percent are there.
-pub fn install(release: &Release, step: &dyn Fn(usize)) -> Result<(), String> {
-    if !is_installed() {
-        return Err(tr("This is the portable Flitbar. Please download the new one from GitHub").into());
-    }
-    set(Status::Loading);
-    let result = download(release, step);
-    set(match &result {
-        Ok(()) => Status::Loading,
-        Err(_) => Status::Ready(release.clone()),
+/// How far it is, or why it failed, is in `status`. Slow, so call it on a thread of its own.
+pub fn install() {
+    // Only one at a time, also after an impatient second click.
+    let release = STATUS.lock().ok().and_then(|mut status| {
+        let Status::Ready(release) = &*status else { return None };
+        let release = release.clone();
+        *status = Status::Loading(release.clone(), 0);
+        Some(release)
     });
-    result
+    let Some(release) = release else { return };
+    let result = if is_installed() {
+        download(&release, &|percent| set(Status::Loading(release.clone(), percent)))
+    } else {
+        Err(tr("This is the portable Flitbar. Please download the new one from GitHub").into())
+    };
+    if let Err(message) = result {
+        set(Status::Failed(message));
+    }
 }
 
 fn download(release: &Release, step: &dyn Fn(usize)) -> Result<(), String> {

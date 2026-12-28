@@ -6,6 +6,8 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::language::Language;
+
 /// Everything Flitbar downloads comes from here.
 pub const PROJECT: &str = "https://github.com/jx-grxf/flitbar";
 
@@ -77,6 +79,8 @@ pub struct Release {
     pub installer: String,
     pub size: usize,
     pub sha256: String,
+    /// What is new, as written on GitHub.
+    pub notes: String,
 }
 
 /// What is known about updates.
@@ -87,7 +91,8 @@ pub enum Status {
     Checking,
     Newest,
     Ready(Release),
-    Loading,
+    /// So many percent are here.
+    Loading(Release, usize),
     Failed(String),
 }
 
@@ -96,6 +101,7 @@ struct Listed {
     tag_name: String,
     draft: bool,
     prerelease: bool,
+    body: Option<String>,
     assets: Vec<Asset>,
 }
 
@@ -105,6 +111,23 @@ struct Asset {
     size: usize,
     digest: Option<String>,
     browser_download_url: String,
+}
+
+/// The points of release notes as name and description. German ones are below `## Deutsch`.
+pub fn highlights(notes: &str, language: Language) -> Vec<(String, String)> {
+    let notes = notes.replace("\r\n", "\n");
+    let (english, german) = notes.split_once("\n## Deutsch\n").unwrap_or((&notes, ""));
+    let notes = if language == Language::German && !german.is_empty() { german } else { english };
+    let plain = |text: &str| {
+        let text = ["<kbd>", "</kbd>", "`", "**"].iter().fold(text.to_owned(), |text, mark| text.replace(mark, ""));
+        text.trim_start_matches([':', '.', ',', ' ']).trim().to_owned()
+    };
+    let points = notes.lines().filter_map(|line| line.trim_start().strip_prefix("- "));
+    let points = points.map(|point| match point.strip_prefix("**").and_then(|rest| rest.split_once("**")) {
+        Some((name, about)) => (plain(name), plain(about)),
+        None => (plain(point), String::new()),
+    });
+    points.take(20).collect()
 }
 
 /// The newest release for the channel that is newer than `current`, from the answer of GitHub.
@@ -126,6 +149,7 @@ pub fn newest(answer: &str, channel: Channel, current: Version) -> Result<Option
             installer: asset.browser_download_url,
             size: asset.size,
             sha256,
+            notes: release.body.unwrap_or_default(),
         })
     });
     Ok(releases.max_by_key(|release| release.version))
@@ -171,6 +195,17 @@ mod tests {
         assert_eq!(find(Channel::Beta, "0.1.0").as_deref(), Some("0.2.0-beta.2"));
         assert_eq!(find(Channel::Stable, "0.2.0-beta.1"), None);
         assert_eq!(find(Channel::Beta, "0.2.0"), None);
+    }
+
+    #[test]
+    fn notes_become_short_points() {
+        let notes = "Hello\r\n\r\n## New\r\n\r\n- **Preview**: <kbd>\u{2192}</kbd> shows `a`\r\n- Faster\r\n\r\n\
+                     ## Deutsch\r\n\r\n- **Vorschau**: neu\r\n";
+        let own = |name: &str, about: &str| (name.to_owned(), about.to_owned());
+        assert_eq!(highlights(notes, Language::English), [own("Preview", "\u{2192} shows a"), own("Faster", "")]);
+        assert_eq!(highlights(notes, Language::German), [own("Vorschau", "neu")]);
+        assert_eq!(highlights("- **A**: b", Language::German), [own("A", "b")]);
+        assert_eq!(highlights("", Language::German), []);
     }
 
     #[test]

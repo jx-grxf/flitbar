@@ -77,6 +77,8 @@ struct Panel {
     tab: Motion,
     switches: HashMap<String, Motion>,
     busy: f32,
+    /// The bar of the download, from 0 to 1.
+    progress: Motion,
     /// Seconds since the scene of the showcase began.
     time: f32,
     /// Goes on to the next feature until someone picks one.
@@ -185,6 +187,7 @@ fn create(main: HWND, store: Store, files: Files, page: Page, problem: Option<St
         tab: Motion::default(),
         switches: HashMap::new(),
         busy: 0.0,
+        progress: Motion::default(),
         time: 0.0,
         tour: true,
         moving: animations(),
@@ -405,7 +408,9 @@ impl Panel {
         let shown = unsafe { IsWindowVisible(self.window).as_bool() && !IsIconic(self.window).as_bool() };
         let busy = self.moving
             && shown
-            && self.items.iter().any(|item| matches!(item.part, layout::Part::Status { busy: true, .. }));
+            && self.items.iter().any(|item| {
+                matches!(item.part, layout::Part::Status { busy: true, .. } | layout::Part::Hero { busy: true })
+            });
         let stage = self.moving && shown && self.items.iter().any(|item| matches!(item.part, layout::Part::Stage(_)));
         let rests = !self.page.is_moving() && !self.scroll.is_moving() && !self.tab.is_moving();
         if rests && !busy && !stage && !self.switches.values().any(Motion::is_moving) {
@@ -417,6 +422,7 @@ impl Panel {
         self.page.step(seconds, 0.07, 0.01);
         self.scroll.step(seconds, 0.05, 0.4);
         self.tab.step(seconds, 0.045, 0.4);
+        self.progress.step(seconds, 0.16, 0.001);
         for switch in self.switches.values_mut() {
             switch.step(seconds, 0.045, 0.01);
         }
@@ -452,6 +458,10 @@ impl Panel {
                 let motion = self.switches.entry(name.to_owned()).or_insert(Motion::at(on));
                 if self.moving { motion.go(on) } else { motion.jump(on) }
             }
+            if let layout::Part::Progress { percent } = item.part {
+                let part = percent as f32 / 100.0;
+                if self.moving { self.progress.go(part) } else { self.progress.jump(part) }
+            }
             if matches!(item.part, layout::Part::Tab { selected: true, .. }) {
                 let top = item.area.top;
                 // It slides between tabs, but does not fly in from the top of the window.
@@ -461,7 +471,7 @@ impl Panel {
     }
 
     fn visible_bottom(&self) -> f32 {
-        if self.facts.page.step().is_some() { HEIGHT - FOOT } else { HEIGHT }
+        if self.facts.page.is_alone() { HEIGHT - FOOT } else { HEIGHT }
     }
 
     /// Above this nothing scrolls.
@@ -516,7 +526,8 @@ impl Panel {
                 hovered: self.hovered.as_ref(),
                 focused: self.focused.as_ref(),
                 scroll: self.scroll.value,
-                welcome: self.facts.page.step().is_some(),
+                welcome: self.facts.page.is_alone(),
+                progress: self.progress.value,
                 page: self.page.value,
                 from: self.from,
                 tab: self.tab.value,
@@ -711,7 +722,15 @@ impl Panel {
                 return;
             }
             Action::Update => {
-                // The search window does it, so it goes on if this one closes.
+                return self.go(Page::Update);
+            }
+            Action::Install => {
+                // It goes on if this window closes.
+                std::thread::spawn(update::install);
+                return;
+            }
+            Action::Later => {
+                self.close();
                 // SAFETY: posting to a window of our own.
                 let _ = unsafe { PostMessageW(Some(self.main), UPDATE, WPARAM(0), LPARAM(0)) };
                 return;

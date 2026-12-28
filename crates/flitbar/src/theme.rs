@@ -8,6 +8,8 @@ use windows::core::{BOOL, PCWSTR, w};
 pub struct Metrics {
     pub width: f32,
     pub bar: f32,
+    /// Height of the kinds below the bar, 0 without them.
+    pub filters: f32,
     pub row: f32,
     pub icon: f32,
     pub rows: usize,
@@ -20,11 +22,13 @@ pub struct Metrics {
 pub const FOOT: f32 = 8.0;
 
 impl Metrics {
-    pub fn new(look: Look) -> Self {
+    pub fn new(look: Look, filters: bool) -> Self {
+        let filters = |height| if filters { height } else { 0.0 };
         match look {
             Look::Compact => Self {
                 width: 640.0,
                 bar: 48.0,
+                filters: filters(34.0),
                 row: 36.0,
                 icon: 20.0,
                 rows: 12,
@@ -35,6 +39,7 @@ impl Metrics {
             Look::Glass | Look::Neutral => Self {
                 width: 720.0,
                 bar: 64.0,
+                filters: filters(42.0),
                 row: 52.0,
                 icon: 32.0,
                 rows: 8,
@@ -45,8 +50,13 @@ impl Metrics {
         }
     }
 
+    /// Where the rows begin.
+    pub fn top(&self) -> f32 {
+        self.bar + self.filters
+    }
+
     pub fn height(&self, rows: usize) -> f32 {
-        if rows == 0 { self.bar } else { self.bar + rows as f32 * self.row + FOOT }
+        if rows == 0 { self.top() } else { self.top() + rows as f32 * self.row + FOOT }
     }
 }
 

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use flitbar_core::features::{Feature, Features};
 use flitbar_core::history::History;
@@ -6,14 +7,17 @@ use flitbar_core::language::{fill, tr};
 use flitbar_core::matching::{Query, Scorer};
 use flitbar_core::projects::Project;
 use flitbar_core::settings::{Look, Start};
-use flitbar_core::tools::{self, Item, Tool};
+use flitbar_core::tools::{self, Item, Tool, extension, split};
+use flitbar_core::units;
+use flitbar_core::updates::Version;
 use flitbar_core::{calc, color, convert};
 use flitbar_index::Hit;
 use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
 
 use crate::blockers::Blocker;
-use crate::catalog::{Entry, Kind, icon_key};
-use crate::clipboard::Clips;
+use crate::catalog::{Entry, Kind, has_picture, icon_key, picture_key};
+use crate::clipboard::{self, Clip, Clips, Content, kind};
+use crate::filter::Filter;
 use crate::ports;
 use crate::switcher::Open;
 use crate::system::{TASKS, Task};
@@ -50,6 +54,18 @@ const COMMANDS: [(&str, &str, Command); 14] = [
     ("Quit Flitbar", "Beenden Exit", Command::Quit),
 ];
 
+/// What it is, and something to type for it.
+const EXAMPLES: [(&str, &str, Icon); 8] = [
+    ("Calculate", "12.5 * 4", CALCULATOR),
+    ("Length", "10 km in miles", CALCULATOR),
+    ("Temperature", "72 f in c", CALCULATOR),
+    ("Weight", "5 kg in lb", CALCULATOR),
+    ("Data size", "500 gb in gib", CALCULATOR),
+    ("Colour", "#ff8a45", Icon::Swatch(0xFF8A45)),
+    ("New UUID", "uuid", CODE),
+    ("Time in seconds since 1970", "unix", CODE),
+];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     App(String),
@@ -69,8 +85,8 @@ pub enum Action {
     System(Task),
     /// Goes to an open window.
     Window(Open),
-    /// Text from the clipboard history.
-    Paste(String),
+    /// Something from the clipboard history.
+    Paste(Arc<Clip>),
     CloseProgram(Blocker),
     /// Starts the project in a folder with this command.
     Start {
@@ -78,6 +94,10 @@ pub enum Action {
         command: String,
     },
     Enable(Feature),
+    /// Puts an example into the bar.
+    Type(&'static str),
+    /// Shows what is new. Holds the path of Flitbar, for its icon.
+    ShowUpdate(String),
     Nothing,
 }
 
@@ -102,6 +122,7 @@ const GEAR: Icon = Icon::Glyph('\u{E713}');
 const NETWORK: Icon = Icon::Glyph('\u{E968}');
 const GLOBE: Icon = Icon::Glyph('\u{E774}');
 const CLIPBOARD: Icon = Icon::Glyph('\u{E77F}');
+const FOLDER: Icon = Icon::Glyph('\u{E8B7}');
 const LOCK: Icon = Icon::Glyph('\u{E72E}');
 const PLAY: Icon = Icon::Glyph('\u{E768}');
 const INFO: Icon = Icon::Glyph('\u{E946}');
@@ -128,7 +149,7 @@ impl Row {
 
     /// What Enter does while Ctrl or Shift is held.
     pub fn hint_with(&self, ctrl: bool, shift: bool) -> &'static str {
-        match self.action {
+        match &self.action {
             Action::Repository(_) if ctrl => tr("Open in terminal"),
             Action::Repository(_) if shift => tr("Open folder"),
             Action::File { folder: true, .. } if ctrl => tr("Open in terminal"),
@@ -137,6 +158,11 @@ impl Row {
             Action::Window(_) if ctrl => tr("Put left"),
             Action::Window(_) if shift => tr("Put right"),
             Action::Paste(_) if ctrl => tr("Copy"),
+            Action::Paste(clip) if shift => match &clip.content {
+                Content::Files(_) => tr("Paste the path"),
+                Content::Text(text) if kind(text) != clipboard::Kind::Text => tr("Open"),
+                _ => self.hint,
+            },
             Action::App(_) if ctrl && shift => tr("Run as administrator"),
             _ => self.hint,
         }
@@ -151,10 +177,43 @@ impl Row {
     }
 
     /// Under which name the icon is kept. Files of one type share theirs.
+    /// The file or program whose icon belongs to the row.
+    pub fn path(&self) -> Option<&str> {
+        match &self.action {
+            Action::File { path, .. } | Action::Window(Open { program: path, .. }) | Action::ShowUpdate(path) => {
+                Some(path)
+            }
+            Action::Paste(clip) => match &clip.content {
+                Content::Files(paths) => paths.first().map(String::as_str),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn can_preview(&self) -> bool {
+        matches!(self.action, Action::File { .. } | Action::Repository(_) | Action::Paste(_))
+    }
+
+    /// The key of a small picture of the file, which is shown instead of its icon.
+    pub fn picture_key(&self) -> Option<String> {
+        match &self.action {
+            Action::File { path, folder: false } if has_picture(path) => Some(picture_key(path)),
+            Action::Paste(clip) => match (&clip.content, clip.only_file()) {
+                (Content::Picture { .. }, _) => Some(clipboard::picture_key(clip)),
+                (_, Some(path)) if has_picture(path) => Some(picture_key(path)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub fn icon_key(&self) -> Option<String> {
         match &self.action {
             Action::File { path, folder } => Some(icon_key(path, *folder)),
             Action::Window(open) => Some(open.program.clone()),
+            Action::ShowUpdate(program) => Some(program.clone()),
+            Action::Paste(_) => self.path().map(|path| icon_key(path, extension(path).is_empty())),
             _ => self.id().map(str::to_owned),
         }
     }
@@ -170,6 +229,13 @@ pub struct Search {
     pub features: Features,
     pub windows: Vec<Open>,
     pub clips: Clips,
+    /// Searches only there.
+    pub filter: Option<Filter>,
+    /// So many of a long list are above the first row, and so many there are.
+    pub skip: usize,
+    pub found: usize,
+    /// A newer Flitbar that is ready.
+    pub update: Option<Version>,
     /// What is known about repositories, by path.
     pub projects: HashMap<String, Project>,
     /// What Enter does with a repository.
@@ -187,6 +253,10 @@ impl Search {
             features: Features::default(),
             windows: Vec::new(),
             clips: Clips::default(),
+            filter: None,
+            skip: 0,
+            found: 0,
+            update: None,
             projects: HashMap::new(),
             repository_hint: tr("Open"),
             scorer: Scorer::default(),
@@ -195,12 +265,17 @@ impl Search {
 
     pub fn rows(&mut self, text: &str, start: Start, limit: usize, now: u64) -> Vec<Row> {
         let text = text.trim();
+        self.found = 0;
+        if let Some(filter) = self.filter {
+            return self.filtered(filter, text, limit, now);
+        }
         if text.is_empty() {
             let mut rows: Vec<Row> = self.tools().map(tool_row).collect();
             if start == Start::Recent {
                 rows.extend(self.favourites(now));
             }
-            rows.truncate(limit);
+            rows.truncate(limit - usize::from(self.update.is_some()));
+            rows.extend(self.update.map(update_row));
             return rows;
         }
         if let Some(port) = text
@@ -213,12 +288,7 @@ impl Search {
         if let Some(clips) = self.clip_rows(text, limit) {
             return clips;
         }
-        if let Some(result) = calc::evaluate(text).filter(|_| self.features.has(Feature::Calculator)) {
-            rows.push(Row::new(result.clone(), text, tr("Copy"), CALCULATOR, Action::Copy(result)));
-        }
-        if self.features.has(Feature::Convert) {
-            rows.extend(converted(text, now));
-        }
+        rows.extend(self.results(text, now, false));
         if self.features.has(Feature::Projects) {
             rows.extend(self.start_rows(text));
         }
@@ -258,28 +328,24 @@ impl Search {
                 found.push((score, 60, tool_row(tool)));
             }
         }
-        for (name, words, command) in COMMANDS {
-            let name = tr(name);
+        for command in &COMMANDS {
+            let (name, words) = (tr(command.0), command.1);
             // Commands need a real hint of their name, or "s" would list half of them.
             if text.chars().count() >= 3
                 && let Some(score) = self.scorer.score(&query, name).max(self.scorer.score(&query, words))
             {
-                found.push((score, -40, Row::new(name.into(), "Flitbar", tr("Run"), GEAR, Action::Run(command))));
+                found.push((score, -40, command_row(command)));
             }
         }
-        for (name, words, icon, task) in TASKS {
-            let (english, name) = (name, tr(name));
+        for task in &TASKS {
+            let (english, words) = (task.0, task.1);
+            let name = tr(english);
             if text.chars().count() >= 2
                 && self.features.has(Feature::Windows)
                 && let Some(score) =
                     [name, words, english].into_iter().filter_map(|known| self.scorer.score(&query, known)).max()
             {
-                let (detail, hint) = if let Task::Page(_) = task {
-                    (tr("Windows settings"), tr("Open"))
-                } else {
-                    ("Windows", tr("Run"))
-                };
-                found.push((score, -20, Row::new(name.into(), detail, hint, Icon::Glyph(icon), Action::System(task))));
+                found.push((score, -20, task_row(task)));
             }
         }
         if self.features.has(Feature::Switcher) && text.chars().count() >= 2 {
@@ -315,8 +381,121 @@ impl Search {
         tools::fitting(&self.selection).into_iter().filter(wanted)
     }
 
+    /// Only one kind of thing. Without text it shows what there is.
+    fn filtered(&mut self, filter: Filter, text: &str, limit: usize, now: u64) -> Vec<Row> {
+        let rows = match filter {
+            Filter::Apps => self.entry_rows(Kind::App, text, now),
+            Filter::Projects => self.entry_rows(Kind::Repository, text, now),
+            Filter::Files if text.is_empty() => self.recent_files(now),
+            Filter::Files => self.file_rows(text, now),
+            Filter::Settings => {
+                let pages = TASKS.iter().filter(|(.., task)| matches!(task, Task::Page(_)));
+                self.ranked(text, pages.map(|task| (task.1, task_row(task))).collect(), now)
+            }
+            Filter::Commands => {
+                let mut rows: Vec<(&str, Row)> = self.tools().map(|tool| (tool.words(), tool_row(tool))).collect();
+                if self.features.has(Feature::Windows) {
+                    let tasks = TASKS.iter().filter(|(.., task)| !matches!(task, Task::Page(_)));
+                    rows.extend(tasks.map(|task| (task.1, task_row(task))));
+                }
+                rows.extend(COMMANDS.iter().map(|command| (command.1, command_row(command))));
+                self.ranked(text, rows, now)
+            }
+            Filter::Clipboard => {
+                let rows = self.clip_rows(&format!("clip {text}"), limit);
+                return rows.unwrap_or_else(|| vec![Row::note(tr("Nothing found"))]);
+            }
+            Filter::Windows => {
+                let windows = self.windows.clone();
+                let rows = windows.iter().map(|open| (open.app(), window_row(open))).collect();
+                self.ranked(text, rows, now)
+            }
+            Filter::Convert if text.is_empty() => EXAMPLES
+                .iter()
+                .map(|(what, example, icon)| {
+                    Row::new((*example).into(), tr(what), tr("Try it"), *icon, Action::Type(example))
+                })
+                .collect(),
+            Filter::Convert => self.results(text, now, true),
+        };
+        if rows.is_empty() {
+            let note = match filter {
+                Filter::Files if text.is_empty() => tr("Type the name of a file or folder"),
+                Filter::Windows if text.is_empty() => tr("No window is open"),
+                Filter::Convert => tr("Try 10 km in miles, 20 c or 3 * 4"),
+                _ => tr("Nothing found"),
+            };
+            return vec![Row::note(note)];
+        }
+        self.found = rows.len();
+        self.skip = self.skip.min(self.found.saturating_sub(limit));
+        rows.into_iter().skip(self.skip).take(limit).collect()
+    }
+
+    /// The ones that were used most first, then by name.
+    fn entry_rows(&mut self, kind: Kind, text: &str, now: u64) -> Vec<Row> {
+        let mut entries: Vec<&Entry> = self.entries.iter().filter(|entry| entry.kind == kind).collect();
+        if text.is_empty() {
+            let used = self.history.favourites(now);
+            let place = |entry: &Entry| used.iter().position(|id| *id == entry.target).unwrap_or(usize::MAX);
+            entries.sort_by_cached_key(|entry| (place(entry), entry.name.to_lowercase()));
+        }
+        let rows = entries.into_iter().map(|entry| ("", self.entry_row(entry))).collect();
+        self.ranked(text, rows, now)
+    }
+
+    /// Files that were opened with Flitbar.
+    fn recent_files(&self, now: u64) -> Vec<Row> {
+        let known = |path: &str| self.entries.iter().any(|entry| entry.target == path);
+        let used = self.history.favourites(now).into_iter();
+        // Whether they are still there would have to be asked on the disk, which may be slow.
+        let paths = used.filter(|id| id.get(1..3) == Some(":\\") && !known(id)).take(40);
+        let rows = paths.map(|path| {
+            let action = Action::File { path: path.to_owned(), folder: extension(path).is_empty() };
+            Row::new(split(path).1.to_owned(), short_path(path), tr("Open"), Icon::Shell, action)
+        });
+        rows.collect()
+    }
+
+    /// The rows whose title or other words fit, the best first. All of them without text.
+    fn ranked(&mut self, text: &str, rows: Vec<(&str, Row)>, now: u64) -> Vec<Row> {
+        if text.is_empty() {
+            return rows.into_iter().map(|(_, row)| row).collect();
+        }
+        let query = Query::new(text);
+        let mut found = Vec::new();
+        for (words, row) in rows {
+            let score = self.scorer.score(&query, &row.title).max(self.scorer.score(&query, words));
+            if let Some(score) = score {
+                found.push((score + row.id().map_or(0, |id| self.history.bonus(text, id, now)), row));
+            }
+        }
+        found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        let rows = found.into_iter().map(|(_, mut row)| {
+            row.positions = self.scorer.positions(&query, &row.title);
+            row
+        });
+        rows.collect()
+    }
+
+    /// What can be calculated or converted from the text. `alone` also takes a unit without a target.
+    fn results(&self, text: &str, now: u64, alone: bool) -> Vec<Row> {
+        let mut rows = Vec::new();
+        if let Some(result) = calc::evaluate(text).filter(|_| self.features.has(Feature::Calculator)) {
+            rows.push(Row::new(result.clone(), text, tr("Copy"), CALCULATOR, Action::Copy(result)));
+        }
+        if self.features.has(Feature::Convert) {
+            let units = units::convert(text, alone).into_iter();
+            rows.extend(
+                units.map(|result| Row::new(result.clone(), text, tr("Copy"), CALCULATOR, Action::Copy(result))),
+            );
+            rows.extend(converted(text, now));
+        }
+        rows
+    }
+
     /// `clip` lists what was copied, `clip word` searches it.
-    fn clip_rows(&self, text: &str, limit: usize) -> Option<Vec<Row>> {
+    fn clip_rows(&mut self, text: &str, limit: usize) -> Option<Vec<Row>> {
         let (first, words) = text.split_once(' ').unwrap_or((text, ""));
         if !["clip", "clipboard", "zwischenablage"].contains(&first.to_lowercase().as_str()) {
             return None;
@@ -326,10 +505,12 @@ impl Search {
             let detail = tr("Only until Flitbar ends, never on the disk");
             return Some(vec![Row::new(title, detail, tr("Switch on"), CLIPBOARD, Action::Enable(Feature::Clipboard))]);
         }
-        let rows: Vec<Row> = self.clips.find(words).take(limit).map(|clip| clip_row(clip)).collect();
+        self.found = self.clips.find(words).count();
+        self.skip = self.skip.min(self.found.saturating_sub(limit));
+        let rows: Vec<Row> = self.clips.find(words).skip(self.skip).take(limit).map(clip_row).collect();
         match (rows.is_empty(), words.is_empty()) {
             (false, _) => Some(rows),
-            (true, true) => Some(vec![Row::note(tr("Copy some text, and it appears here"))]),
+            (true, true) => Some(vec![Row::note(tr("What you copy appears here: text, files, pictures"))]),
             // It may be the name of an app.
             (true, false) => None,
         }
@@ -423,17 +604,43 @@ fn tool_row(tool: Tool) -> Row {
     Row::new(tr(tool.name()).into(), tr(tool.detail()), hint, icon, Action::Tool(tool))
 }
 
+fn command_row((name, _, command): &(&str, &str, Command)) -> Row {
+    Row::new(tr(name).into(), "Flitbar", tr("Run"), GEAR, Action::Run(*command))
+}
+
+fn task_row((name, _, icon, task): &(&'static str, &'static str, char, Task)) -> Row {
+    let (detail, hint) =
+        if let Task::Page(_) = task { (tr("Windows settings"), tr("Open")) } else { ("Windows", tr("Run")) };
+    Row::new(tr(name).into(), detail, hint, Icon::Glyph(*icon), Action::System(*task))
+}
+
+fn update_row(version: Version) -> Row {
+    let program = std::env::current_exe().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
+    let title = fill("Flitbar {} is here", &[&version]);
+    Row::new(title, tr("See what is new"), tr("Show"), Icon::Shell, Action::ShowUpdate(program))
+}
+
 fn window_row(open: &Open) -> Row {
     let app = open.app();
     let detail = if app.is_empty() { tr("Window").to_owned() } else { fill("Window of {}", &[&app]) };
     Row::new(open.title.clone(), detail, tr("Switch"), Icon::Shell, Action::Window(open.clone()))
 }
 
-fn clip_row(clip: &str) -> Row {
-    let title: String = clip.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
-    let lines = clip.trim().lines().count();
-    let detail = if lines > 1 { fill("{} lines", &[&lines]) } else { String::new() };
-    Row::new(title, detail, tr("Paste"), CLIPBOARD, Action::Paste(clip.to_owned()))
+fn clip_row(clip: &Arc<Clip>) -> Row {
+    let icon = match &clip.content {
+        Content::Files(_) | Content::Picture { .. } => Icon::Shell,
+        Content::Text(text) => match (color::parse(text), kind(text)) {
+            (Some(rgb), _) => Icon::Swatch(rgb),
+            (_, clipboard::Kind::Link) => GLOBE,
+            (_, clipboard::Kind::Path) => FOLDER,
+            _ => CLIPBOARD,
+        },
+    };
+    let detail = match clip.only_file() {
+        Some(path) => short_path(path),
+        None => clip.detail(),
+    };
+    Row::new(clip.title(), detail, tr("Paste"), icon, Action::Paste(clip.clone()))
 }
 
 pub fn blocker_rows(found: Vec<Blocker>, limit: usize) -> Vec<Row> {
@@ -661,15 +868,54 @@ mod tests {
     }
 
     #[test]
+    fn an_update_comes_last_in_the_empty_bar_only() {
+        let mut search = search();
+        search.history.record("", "teams", 100);
+        search.update = "1.2.3".parse().ok();
+        let rows = search.rows("", Start::Recent, 2, 100);
+        assert_eq!((rows.len(), rows[1].title.as_str()), (2, "Flitbar 1.2.3 is here"));
+        assert_eq!(search.rows("", Start::Bar, 8, 100).len(), 1);
+        assert!(search.rows("te", Start::Bar, 8, 100).iter().all(|row| !matches!(row.action, Action::ShowUpdate(_))));
+    }
+
+    #[test]
+    fn a_filter_shows_one_kind_only() {
+        let mut search = search();
+        search.history.record("", r"C:\a\plan.pdf", 100);
+        let mut titles = |filter, text: &str, limit| {
+            search.filter = Some(filter);
+            let rows = search.rows(text, Start::Bar, limit, 100);
+            (rows.into_iter().map(|row| row.title).collect::<Vec<_>>(), search.found)
+        };
+        assert_eq!(titles(Filter::Apps, "", 8).0, ["Microsoft Teams", "Terminal"]);
+        assert_eq!(titles(Filter::Apps, "term", 8).0, ["Terminal"]);
+        assert_eq!(titles(Filter::Projects, "", 8).0, ["flitbar"]);
+        assert_eq!(titles(Filter::Files, "", 8).0, ["plan.pdf"]);
+        assert_eq!(titles(Filter::Convert, "20 c", 8).0, ["68 °F", "293.15 K"]);
+        assert_eq!(titles(Filter::Convert, "", 8).0.len(), 8);
+        assert_eq!(titles(Filter::Commands, "sperren", 8).0[0], "Lock");
+        // Long lists can be scrolled.
+        let (settings, count) = titles(Filter::Settings, "", 8);
+        assert_eq!((settings.len(), settings[0].as_str(), count), (8, "Bluetooth", 26));
+        assert_eq!(titles(Filter::Apps, "zzz", 8).0, ["Nothing found"]);
+    }
+
+    #[test]
     fn copied_text_is_listed_and_searched() {
         let mut search = search();
         assert_eq!(search.rows("clip", Start::Bar, 8, 100)[0].action, Action::Enable(Feature::Clipboard));
         search.features.set(Feature::Clipboard, true);
-        search.clips.add("first".into());
-        search.clips.add("  two\n  lines ".into());
+        for text in ["first", "  two\n  lines "] {
+            search.clips.add(Clip::new(Content::Text(text.into())));
+        }
         let rows = search.rows("clip", Start::Bar, 8, 100);
+        let first = rows[1].action.clone();
         assert_eq!((rows[0].title.as_str(), rows[0].detail.as_str(), rows.len()), ("two lines", "2 lines", 2));
-        assert_eq!(search.rows("zwischenablage FIRST", Start::Bar, 8, 100)[0].action, Action::Paste("first".into()));
+        assert_eq!(search.rows("zwischenablage FIRST", Start::Bar, 8, 100)[0].action, first);
+        search.skip = 5;
+        assert_eq!(search.rows("clip", Start::Bar, 1, 100)[0].title, "first");
+        assert_eq!((search.skip, search.found), (1, 2));
+        search.skip = 0;
         assert!(matches!(search.rows("clip studio", Start::Bar, 8, 100)[0].action, Action::Web(_)));
     }
 

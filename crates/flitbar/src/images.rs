@@ -6,16 +6,20 @@ use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_ContainerFormatPng, GUID_WICPixelFormat1bppIndexed,
     GUID_WICPixelFormat2bppIndexed, GUID_WICPixelFormat4bppIndexed, GUID_WICPixelFormat8bppIndexed,
-    GUID_WICPixelFormat24bppBGR, GUID_WICPixelFormat32bppBGRA, IWICBitmapFrameDecode, IWICBitmapSource,
-    IWICColorContext, IWICImagingFactory, IWICPixelFormatInfo2, WICBitmapCacheOnLoad, WICBitmapDitherTypeNone,
-    WICBitmapEncoderNoCache, WICBitmapInterpolationModeHighQualityCubic, WICBitmapPaletteTypeCustom,
-    WICBitmapTransformFlipHorizontal, WICBitmapTransformOptions, WICBitmapTransformRotate0, WICBitmapTransformRotate90,
-    WICBitmapTransformRotate180, WICBitmapTransformRotate270, WICDecodeMetadataCacheOnDemand, WICRect,
+    GUID_WICPixelFormat24bppBGR, GUID_WICPixelFormat32bppBGRA, GUID_WICPixelFormat32bppPBGRA, IWICBitmapFrameDecode,
+    IWICBitmapSource, IWICColorContext, IWICImagingFactory, IWICPixelFormatInfo2, WICBitmapCacheOnLoad,
+    WICBitmapDitherTypeNone, WICBitmapEncoderNoCache, WICBitmapInterpolationModeHighQualityCubic,
+    WICBitmapPaletteTypeCustom, WICBitmapTransformFlipHorizontal, WICBitmapTransformOptions, WICBitmapTransformRotate0,
+    WICBitmapTransformRotate90, WICBitmapTransformRotate180, WICBitmapTransformRotate270,
+    WICDecodeMetadataCacheOnDemand, WICRect,
 };
 use windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, IPropertyBag2, PROPBAG2, PROPVARIANT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IStream, STATFLAG_NONAME, STREAM_SEEK_SET};
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::core::{HRESULT, HSTRING, Interface, PWSTR, Result, w};
+
+use crate::catalog::Pixels;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -49,6 +53,60 @@ pub fn convert(path: &str, format: Format, most: u32) -> std::result::Result<Enc
             _ => format!("{name}: {}", error.message()),
         }
     })
+}
+
+/// Packs a picture from memory without loss. COM has to be initialised on this thread.
+pub fn pack(pixels: &Pixels) -> Result<Vec<u8>> {
+    // SAFETY: the bitmap copies the pixels, which have the size of the picture.
+    unsafe {
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let (width, height) = (pixels.width, pixels.height);
+        let form = &GUID_WICPixelFormat32bppPBGRA;
+        let bitmap = factory.CreateBitmapFromMemory(width, height, form, width * 4, &pixels.data)?;
+        let stream = CreateStreamOnHGlobal(Default::default(), true)?;
+        let encoder = factory.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let (mut target, mut options) = (None, None);
+        encoder.CreateNewFrame(&mut target, &mut options)?;
+        let Some(target) = target else { return Err(windows::core::Error::empty()) };
+        target.Initialize(options.as_ref())?;
+        target.SetSize(width, height)?;
+        target.SetPixelFormat(&mut GUID_WICPixelFormat32bppBGRA.clone())?;
+        target.WriteSource(&bitmap, std::ptr::null())?;
+        target.Commit()?;
+        encoder.Commit()?;
+        read_all(&stream)
+    }
+}
+
+/// The other way round.
+pub fn unpack(png: &[u8]) -> Result<Pixels> {
+    // SAFETY: the stream is a copy of the bytes.
+    let stream = unsafe { SHCreateMemStream(Some(png)) }.ok_or_else(windows::core::Error::empty)?;
+    decode(&stream)
+}
+
+/// Reads the first picture of a stream. COM has to be initialised on this thread.
+pub fn decode(stream: &IStream) -> Result<Pixels> {
+    // SAFETY: the buffer has the size of the picture.
+    unsafe {
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let decoder = factory.CreateDecoderFromStream(stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        let converter = factory.CreateFormatConverter()?;
+        converter.Initialize(
+            &decoder.GetFrame(0)?,
+            &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )?;
+        let (mut width, mut height) = (0, 0);
+        converter.GetSize(&mut width, &mut height)?;
+        let mut data = vec![0; width as usize * height as usize * 4];
+        converter.CopyPixels(std::ptr::null(), width * 4, &mut data)?;
+        Ok(Pixels { width, height, data })
+    }
 }
 
 unsafe fn encode(path: &str, format: Format, most: u32) -> Result<Encoded> {

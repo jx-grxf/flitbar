@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Feature {
+    Filters,
     Tools,
     Shelf,
     Preview,
@@ -21,7 +22,8 @@ pub enum Feature {
     Convert,
 }
 
-pub const ALL: [Feature; 12] = [
+pub const ALL: [Feature; 13] = [
+    Feature::Filters,
     Feature::Tools,
     Feature::Shelf,
     Feature::Preview,

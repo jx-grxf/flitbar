@@ -58,12 +58,18 @@ Once a day Flitbar asks GitHub whether there is a newer version. It never instal
 
 The settings show everything Flitbar can do, act it out, and let you switch off what you do not need. Type `what flitbar can do` to get there.
 
+<div align="center">
+<img src="assets/filters.png" alt="Below the bar are apps, files, settings, commands, copied things, windows, projects and conversions, with conversions chosen" width="620">
+</div>
+
+Just type to search everywhere. To search only one kind of thing, click it or press <kbd>Tab</kbd>.
+
 ## Goals
 
 | | Target | Measured |
 |---|---|---|
-| Hotkey to visible window | under 16 ms | 15 ms median, 18 ms p95 |
-| Results after a keystroke | under 10 ms | 2.8 ms median, 5.8 ms p95 |
+| Hotkey to visible window | under 16 ms | 16 ms median, 21 ms p95 |
+| Results after a keystroke | under 10 ms | 3.4 ms median, 6.7 ms p95 |
 | File results | under 20 ms | 6 to 16 ms among 446,000 files, drawn as soon as they are there |
 | Private memory | under 50 MB | 33 to 50 MB with 512,000 files indexed |
 | CPU while hidden | 0 % | 0 % over 5 s |
@@ -78,7 +84,8 @@ Measured with `flitbar --bench` on a Ryzen 5 5600G and an RTX 2060 at 144 Hz wit
 - [x] Search window on a global hotkey, <kbd>Alt</kbd>+<kbd>Space</kbd> by default
 - [x] Apps from the Start menu and the Microsoft Store, with fuzzy matching (`vsc` finds Visual Studio Code)
 - [x] Ranking that learns what you open
-- [x] Calculator
+- [x] Calculator, and units such as `10 km in miles`
+- [x] Search only apps, files, settings and more with <kbd>Tab</kbd> or a click
 - [x] Three looks: glass, neutral and compact
 - [x] Installer without administrator rights, start with Windows
 - [x] A welcome for the first start, a settings window and an icon next to the clock
@@ -95,7 +102,7 @@ Measured with `flitbar --bench` on a Ryzen 5 5600G and an RTX 2060 at 144 Hz wit
 - [x] File names of all built-in drives, kept current while you work
 - [x] Drives and folders you can switch off or leave out
 - [ ] USB sticks and external disks (built, not tested with a real one yet)
-- [x] Preview of pictures, PDFs, text and folders with <kbd>→</kbd>
+- [x] Preview of pictures, PDFs, text and folders with <kbd>→</kbd>, and small pictures in the list
 - [x] See which program uses a file that cannot be deleted, and close it
 
 **0.3: for developers**
@@ -110,7 +117,7 @@ Measured with `flitbar --bench` on a Ryzen 5 5600G and an RTX 2060 at 144 Hz wit
 
 - [ ] Plugins in any language
 - [ ] Themes
-- [x] Clipboard history with `clip`, off until you switch it on, never written to the disk
+- [x] Clipboard history for text, links, files and pictures with `clip`, off until you switch it on, never written to the disk
 - [x] Go to an open window, or put it on one half of the screen
 - [x] A switch for every feature, and a showcase of what it does
 - [x] English and German

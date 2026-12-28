@@ -9,7 +9,7 @@ use flitbar_core::language::{self, Language, fill, tr};
 use flitbar_core::motion::Motion;
 use flitbar_core::settings::{Hotkey, Settings};
 use flitbar_core::tools::{Tool, describe};
-use flitbar_core::updates::Status;
+use flitbar_core::updates::{Status, Version};
 use flitbar_index::{FileQuery, Speed};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
@@ -26,20 +26,21 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
     UnregisterHotKey, VIRTUAL_KEY, VK_A, VK_BACK, VK_C, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME,
-    VK_LEFT, VK_OEM_COMMA, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP, VK_V, VK_X,
+    VK_LEFT, VK_OEM_COMMA, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP, VK_V, VK_X,
 };
 use windows::Win32::UI::Shell::{NIN_SELECT, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result, w};
 
 use crate::catalog::{self, Loaded, Pixels};
+use crate::clipboard::Content;
 use crate::files::Files;
+use crate::filter::{self, Filter};
 use crate::panel::{self, Page};
-use crate::preview::{self, Preview};
+use crate::preview::{self, Preview, Source};
 use crate::render::{GEAR, MARGIN, Renderer, View};
 use crate::search::{Action, Command, Row, Search, blocker_rows};
 use crate::store::Store;
-use crate::switcher::Open;
 use crate::theme::{Metrics, Theme};
 use crate::tray::{self, Choice};
 use crate::{
@@ -103,6 +104,10 @@ struct App {
     before: HWND,
     /// Repositories that were asked for their state since Flitbar opened.
     projects_asked: HashSet<String>,
+    /// The kind below the mouse.
+    filter_hover: Option<Filter>,
+    /// The update someone does not want today.
+    postponed: Option<Version>,
     selected: usize,
     /// The selection was moved with the arrow keys, so the space bar no longer types.
     stepped: bool,
@@ -170,7 +175,7 @@ pub fn run(bench: Option<Bench>) -> Result<()> {
         window,
         settings_seen: store.as_ref().and_then(Store::settings_changed),
         store,
-        metrics: Metrics::new(settings.look),
+        metrics: Metrics::new(settings.look, settings.features.has(Feature::Filters)),
         theme: Theme::current(settings.look),
         settings,
         renderer: None,
@@ -188,6 +193,8 @@ pub fn run(bench: Option<Bench>) -> Result<()> {
         fixed: false,
         before: HWND::default(),
         projects_asked: HashSet::new(),
+        filter_hover: None,
+        postponed: None,
         selected: 0,
         stepped: false,
         preview: None,
@@ -358,7 +365,7 @@ impl App {
             SHOW => self.show(),
             HIDE | WM_CLOSE => self.hide(),
             QUIT => self.command(Command::Quit),
-            UPDATE => self.update_flitbar(),
+            UPDATE => self.postpone_update(),
             WM_CLIPBOARDUPDATE => {
                 self.send(|| clipboard::read().map(Loaded::Clip));
             }
@@ -389,13 +396,31 @@ impl App {
             // Releasing Alt after the hotkey would otherwise enter a menu that does not exist.
             WM_SYSCOMMAND if wparam.0 & 0xFFF0 == SC_KEYMENU as usize => {}
             WM_MOUSEMOVE => self.hover(),
+            WM_MOUSEWHEEL => {
+                self.scroll(if (wparam.0 >> 16) as i16 > 0 { -2 } else { 2 });
+            }
             WM_LBUTTONUP if self.over_gear(lparam.0 as i16, (lparam.0 >> 16) as i16) => {
                 self.command(Command::Settings);
             }
             WM_LBUTTONUP => {
-                if let Some(index) = self.row_at((lparam.0 >> 16) as i16) {
+                if let Some(filter) = self.filter_at(lparam.0 as i16, (lparam.0 >> 16) as i16) {
+                    // A second click takes it away again.
+                    self.filter((self.search.filter != Some(filter)).then_some(filter));
+                } else if let Some(index) = self.row_at((lparam.0 >> 16) as i16) {
                     self.selected = index;
-                    self.pick();
+                    let x = f32::from(lparam.0 as i16) / self.scale;
+                    let link = self.renderer.as_ref().and_then(|renderer| renderer.link);
+                    // The small picture leads to the large one as well.
+                    let picture = self.rows[index].picture_key().is_some() && x < MARGIN + 16.0 + self.metrics.icon;
+                    if link.is_some_and(|(from, to)| (from..to).contains(&x)) || picture {
+                        if self.preview.is_some() {
+                            self.close_preview();
+                        } else {
+                            self.open_preview();
+                        }
+                    } else {
+                        self.pick();
+                    }
                 }
             }
             WM_TIMER => {
@@ -530,6 +555,7 @@ impl App {
     fn show(&mut self) {
         self.ask_selection();
         self.ask_windows();
+        self.offer_update();
         self.place();
         self.caret = true;
         self.gear = false;
@@ -572,8 +598,15 @@ impl App {
         self.visible = false;
         self.selection_asked += 1;
         self.search.selection.clear();
+        self.search.filter = None;
+        self.filter_hover = None;
         // Next time they may be different.
         self.search.windows.clear();
+        self.icons.retain(|key, _| !key.starts_with(catalog::PICTURE));
+        self.icons_asked.retain(|key| !key.starts_with(catalog::PICTURE));
+        if let Some(renderer) = &mut self.renderer {
+            renderer.forget_pictures();
+        }
         self.projects_asked.clear();
         self.hidden = Instant::now();
         // SAFETY: calls on our own window.
@@ -606,6 +639,10 @@ impl App {
         let on = self.settings.features.has(Feature::Clipboard) && self.bench.is_none();
         if on != self.search.features.has(Feature::Clipboard) {
             clipboard::listen(self.window, on);
+            if on {
+                // So the history does not begin empty.
+                self.send(|| clipboard::read().map(Loaded::Clip));
+            }
         }
         if !on {
             self.search.clips.clear();
@@ -661,22 +698,31 @@ impl App {
         let channel = self.settings.updates.channel.unwrap_or(update::version().channel());
         let (sender, window) = (self.loaded.0.clone(), self.window.0 as isize);
         std::thread::spawn(move || {
-            if let Some(release) = update::check(channel)
-                && sender.send(Loaded::Update(release)).is_ok()
-            {
+            if update::check(channel).is_some() && sender.send(Loaded::Update).is_ok() {
                 // SAFETY: posting to a window that is gone fails without side effects.
                 let _ = unsafe { PostMessageW(Some(HWND(window as _)), LOADED, WPARAM(0), LPARAM(0)) };
             }
         });
     }
 
-    fn update_flitbar(&mut self) {
-        let Status::Ready(release) = update::status() else { return };
-        let title = fill("Getting Flitbar {}", &[&release.version]);
-        if let Err(error) = card::work(self.settings.look, title, 100, move |step| update::install(&release, step)) {
-            self.show();
-            self.note(&error.message());
+    /// The search shows a newer version until someone has had enough of it.
+    fn offer_update(&mut self) {
+        let version = match update::status() {
+            Status::Ready(release) => Some(release.version).filter(|version| self.postponed != Some(*version)),
+            _ => None,
+        };
+        let changed = self.search.update != version;
+        self.search.update = version;
+        if changed && self.field.text().is_empty() && !self.visible {
+            self.fill_rows();
         }
+    }
+
+    fn postpone_update(&mut self) {
+        if let Status::Ready(release) = update::status() {
+            self.postponed = Some(release.version);
+        }
+        self.offer_update();
     }
 
     fn start_files(&mut self) {
@@ -716,12 +762,29 @@ impl App {
         }
         let mut wanted = Vec::new();
         for row in &self.rows {
-            if let (Action::File { path, .. } | Action::Window(Open { program: path, .. }), Some(key)) =
-                (&row.action, row.icon_key())
+            if let (Some(path), Some(key)) = (row.path(), row.icon_key())
                 && !path.is_empty()
                 && self.icons_asked.insert(key.clone())
             {
-                wanted.push((key, path.clone()));
+                wanted.push((key, path.to_owned()));
+            }
+        }
+        if self.settings.features.has(Feature::Preview) {
+            let mut pictures = Vec::new();
+            for row in &self.rows {
+                let Some(key) = row.picture_key().filter(|key| !self.icons_asked.contains(key)) else { continue };
+                self.icons_asked.insert(key.clone());
+                if let Some(path) = row.path() {
+                    pictures.push((key, path.to_owned()));
+                } else if let Action::Paste(clip) = &row.action {
+                    let (clip, size) = (clip.clone(), self.icon_size() as u32);
+                    self.send(move || Some(Loaded::Icon(key, clipboard::small(&clip, size)?)));
+                }
+            }
+            if !pictures.is_empty() {
+                // On their own, so slow ones do not keep the icons waiting.
+                let (window, sender) = (self.window.0 as isize, self.loaded.0.clone());
+                catalog::load_icons(window, LOADED, self.icon_size(), pictures, sender);
             }
         }
         if !wanted.is_empty() {
@@ -797,15 +860,17 @@ impl App {
                         }
                     }
                 }
-                Loaded::Clip(text) => {
+                Loaded::Clip(clip) => {
                     // It may have been switched off while the text was read.
                     if self.settings.features.has(Feature::Clipboard) {
-                        self.search.clips.add(text);
+                        self.search.clips.add(clip);
+                        redraw |= !self.field.text().is_empty();
                     }
                 }
-                Loaded::Update(release) => {
-                    let title = fill("Flitbar {} is here", &[&release.version]);
-                    let _ = card::offer(self.settings.look, title, self.window, UPDATE);
+                Loaded::Update => {
+                    self.postponed = None;
+                    self.offer_update();
+                    redraw |= self.field.text().is_empty();
                 }
                 Loaded::Failed(message) => {
                     self.show();
@@ -850,7 +915,7 @@ impl App {
         speak(self.settings.language);
         self.search.repository_hint = open::repository_hint(self.settings.editor.as_deref());
         self.use_features();
-        self.metrics = Metrics::new(self.settings.look);
+        self.metrics = Metrics::new(self.settings.look, self.settings.features.has(Feature::Filters));
         self.theme = Theme::current(self.settings.look);
         self.renderer = None;
         self.style_window();
@@ -890,6 +955,7 @@ impl App {
 
     fn update(&mut self) {
         self.armed = None;
+        self.search.skip = 0;
         self.stepped = false;
         self.preview = None;
         self.selected = 0;
@@ -937,17 +1003,46 @@ impl App {
 
     /// Shows what is inside the selected file, if it is one.
     fn open_preview(&mut self) -> bool {
-        let row = self.rows.get(self.selected);
-        let (true, Some(Action::File { path, .. } | Action::Repository(path))) =
-            (self.settings.features.has(Feature::Preview), row.map(|row| &row.action))
-        else {
-            return false;
+        let source = match self.rows.get(self.selected).map(|row| &row.action) {
+            Some(Action::File { path, .. } | Action::Repository(path)) => Source::File(path.clone()),
+            Some(Action::Paste(clip)) => Source::Clip(clip.clone()),
+            _ => return false,
         };
+        if !self.settings.features.has(Feature::Preview) {
+            return false;
+        }
         let preview = Preview::new();
-        let (number, path) = (preview.number, path.clone());
+        let number = preview.number;
         let size = ((self.metrics.width * self.scale) as i32).min(1600);
-        self.send(move || Some(Loaded::Preview(number, preview::load(number, &path, size)?)));
+        self.send(move || Some(Loaded::Preview(number, preview::load(number, &source, size)?)));
         self.preview = Some(preview);
+        self.resize();
+        self.draw();
+        true
+    }
+
+    /// Moves a long list below its rows. `false` if there is nothing further that way.
+    fn scroll(&mut self, by: isize) -> bool {
+        if self.fixed || self.preview.is_some() {
+            return false;
+        }
+        let most = self.search.found.saturating_sub(self.metrics.rows);
+        let skip = self.search.skip.saturating_add_signed(by).min(most);
+        if skip == self.search.skip {
+            return false;
+        }
+        self.search.skip = skip;
+        self.fill_rows();
+        self.draw();
+        true
+    }
+
+    /// Takes the selected entry out of the history.
+    fn forget_clip(&mut self) -> bool {
+        let Some(Row { action: Action::Paste(clip), .. }) = self.rows.get(self.selected) else { return false };
+        self.search.clips.remove(clip.id);
+        self.fill_rows();
+        self.selected = self.selected.min(self.rows.len().saturating_sub(1));
         self.resize();
         self.draw();
         true
@@ -970,6 +1065,7 @@ impl App {
     }
 
     fn draw(&mut self) {
+        let filters = self.filters();
         // A lost graphics device shows up as an error; a new renderer fixes it.
         for _ in 0..2 {
             if self.renderer.is_none() {
@@ -980,12 +1076,15 @@ impl App {
             let selected = describe(&self.search.selection);
             let placeholder = selected.map(|name| fill("What to do with {}?", &[&name]));
             let row = self.rows.get(self.selected);
+            let filters = filters.as_slice();
             // The preview takes the place of the other rows.
             let only = self.preview.is_some().then_some(self.selected);
             let view = View {
                 text: self.field.text(),
                 placeholder: if let Some(placeholder) = &placeholder {
                     placeholder
+                } else if let Some(filter) = self.search.filter {
+                    filter.placeholder()
                 } else if self.settings.files.enabled {
                     tr("Search apps, projects and files")
                 } else {
@@ -999,6 +1098,10 @@ impl App {
                 highlight: if only.is_some() { 0.0 } else { self.motion.highlight.value },
                 appear: self.motion.rows.value,
                 preview: self.preview.as_ref(),
+                filters,
+                filter: self.search.filter,
+                filter_hover: self.filter_hover,
+                previews: self.settings.features.has(Feature::Preview),
                 gear: self.gear,
                 hint: row.map_or("", |row| row.hint_with(held(VK_CONTROL), held(VK_SHIFT))),
                 metrics: &self.metrics,
@@ -1047,16 +1150,24 @@ impl App {
         self.caret = true;
         let step = |by_word, by_character| if ctrl { by_word } else { by_character };
         match key {
+            VK_TAB => {
+                let filter = filter::next(&self.filters(), self.search.filter, shift);
+                return self.filter(filter);
+            }
             VK_ESCAPE | VK_LEFT | VK_RIGHT if self.preview.is_some() => return self.close_preview(),
             VK_RIGHT if !ctrl && !shift && self.field.at_end() && self.open_preview() => return,
+            VK_ESCAPE | VK_BACK if self.field.text().is_empty() && self.search.filter.is_some() => {
+                return self.filter(None);
+            }
             VK_ESCAPE if self.field.text().is_empty() => return self.hide(),
             VK_ESCAPE => self.field.clear(),
             VK_RETURN => return self.pick(),
             VK_DOWN | VK_UP => return self.step(key == VK_DOWN),
+            VK_DELETE if self.field.at_end() && self.forget_clip() => return,
             VK_BACK => self.field.delete(step(Move::WordLeft, Move::Left)),
             VK_DELETE => self.field.delete(step(Move::WordRight, Move::Right)),
             VK_OEM_COMMA if ctrl => return self.command(Command::Settings),
-            VK_V if ctrl => self.field.insert(&open::paste(Some(self.window)).unwrap_or_default()),
+            VK_V if ctrl => self.field.insert(&open::paste(self.window).unwrap_or_default()),
             VK_X if ctrl && !self.field.selected().is_empty() => {
                 if open::copy(self.window, self.field.selected()).is_ok() {
                     self.field.insert("");
@@ -1096,10 +1207,15 @@ impl App {
             let next = |from: usize| (from + if down { 1 } else { count - 1 }) % count;
             let mut index = next(self.selected);
             if self.preview.is_none() {
+                // A long list goes on beyond the last row.
+                let by = if down { 1 } else { -1 };
+                if self.selected == if down { count - 1 } else { 0 } && self.scroll(by) {
+                    return;
+                }
                 return self.select(index);
             }
             // The preview goes from file to file.
-            while !matches!(self.rows[index].action, Action::File { .. } | Action::Repository(_)) {
+            while !self.rows[index].can_preview() {
                 index = next(index);
             }
             self.selected = index;
@@ -1109,8 +1225,32 @@ impl App {
         self.draw();
     }
 
+    /// The kinds shown below the bar.
+    fn filters(&self) -> Vec<Filter> {
+        if !self.settings.features.has(Feature::Filters) {
+            return Vec::new();
+        }
+        let projects = self.search.entries.iter().any(|entry| entry.kind == catalog::Kind::Repository);
+        let useful = |filter: &Filter| filter.is_useful(&self.settings.features, self.settings.files.enabled, projects);
+        filter::ALL.into_iter().filter(useful).collect()
+    }
+
+    /// Searches only one kind of thing from now on, or everywhere again.
+    fn filter(&mut self, filter: Option<Filter>) {
+        self.search.filter = filter;
+        self.caret = true;
+        self.update();
+    }
+
+    fn filter_at(&self, x: i16, y: i16) -> Option<Filter> {
+        let (x, y) = (f32::from(x) / self.scale, f32::from(y) / self.scale);
+        let chips = &self.renderer.as_ref()?.chips;
+        let inside = (self.metrics.bar..self.metrics.top()).contains(&y);
+        chips.iter().find(|(_, from, to)| inside && (*from..*to).contains(&x)).map(|(filter, ..)| *filter)
+    }
+
     fn row_at(&self, y: i16) -> Option<usize> {
-        let y = f32::from(y) / self.scale - self.metrics.bar - crate::theme::FOOT / 2.0;
+        let y = f32::from(y) / self.scale - self.metrics.top() - crate::theme::FOOT / 2.0;
         let index = (y / self.metrics.row).floor();
         if self.preview.is_some() {
             return (index == 0.0).then_some(self.selected);
@@ -1128,8 +1268,10 @@ impl App {
         }
         self.mouse = mouse;
         let gear = self.over_gear((mouse.x - self.origin.x) as i16, (mouse.y - self.origin.y) as i16);
-        if gear != self.gear {
+        let filter = self.filter_at((mouse.x - self.origin.x) as i16, (mouse.y - self.origin.y) as i16);
+        if gear != self.gear || filter != self.filter_hover {
             self.gear = gear;
+            self.filter_hover = filter;
             self.draw();
         }
         let row = self.row_at((mouse.y - self.origin.y) as i16);
@@ -1145,6 +1287,15 @@ impl App {
         let editor = self.settings.editor.clone();
         match row.action.clone() {
             Action::Nothing => return,
+            Action::Type(text) => {
+                self.field.clear();
+                self.field.insert(text);
+                return self.update();
+            }
+            Action::ShowUpdate(_) => {
+                self.hide();
+                return self.open_panel(Page::Update, None);
+            }
             action if needs_confirmation(&action) && self.armed.as_ref() != Some(&action) => {
                 let end = matches!(action, Action::EndProcess { .. });
                 let close = matches!(action, Action::CloseProgram(_));
@@ -1176,8 +1327,17 @@ impl App {
                 self.start(move || switcher::half(open.id, shift));
             }
             Action::Window(open) => switcher::focus(open.id),
-            Action::Paste(text) => {
-                if let Err(error) = open::copy(self.window, &text) {
+            Action::Paste(clip) => {
+                let copied = match &clip.content {
+                    Content::Text(text) if shift && clipboard::kind(text) != clipboard::Kind::Text => {
+                        let target = text.trim().to_owned();
+                        self.start(move || open::shell(&target, false));
+                        return self.hide();
+                    }
+                    Content::Files(paths) if shift => clipboard::put_paths(self.window, paths),
+                    _ => clipboard::put(self.window, &clip),
+                };
+                if let Err(error) = copied {
                     return self.note(&error.message());
                 }
                 if !ctrl {
@@ -1291,8 +1451,7 @@ impl App {
             }
             Command::Clipboard => {
                 self.field.clear();
-                self.field.insert("clip ");
-                return self.update();
+                return self.filter(Some(Filter::Clipboard));
             }
             Command::Shelf => {
                 if let Err(error) = card::open(settings.look) {

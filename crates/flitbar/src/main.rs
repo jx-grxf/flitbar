@@ -9,6 +9,7 @@ mod card;
 mod catalog;
 mod clipboard;
 mod files;
+mod filter;
 mod images;
 mod open;
 mod panel;
