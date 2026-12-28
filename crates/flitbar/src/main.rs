@@ -6,13 +6,16 @@ mod bench;
 mod canvas;
 mod catalog;
 mod files;
+mod images;
 mod open;
 mod panel;
 mod ports;
 mod render;
 mod search;
+mod selection;
 mod store;
 mod theme;
+mod tools;
 mod tray;
 mod window;
 mod windows_search;
@@ -44,7 +47,7 @@ Options:
 
 fn main() -> ExitCode {
     let option = std::env::args().nth(1);
-    if option.is_some() {
+    if option.as_deref().is_some_and(|option| option != "--tool") {
         // SAFETY: attaches to the terminal Flitbar was started from. Fails harmlessly without one.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
@@ -54,6 +57,14 @@ fn main() -> ExitCode {
         None => launch(),
         Some("--bench") => bench::bench(),
         Some("--quit") => quit(),
+        // Not in the help, see `tools::run`.
+        Some("--tool") => match tools::work_off() {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                eprintln!("{error}");
+                return ExitCode::FAILURE;
+            }
+        },
         Some("--restore") => match windows_search::restore() {
             Ok(()) => Ok(()),
             Err(error) => {

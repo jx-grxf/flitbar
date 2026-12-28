@@ -6,6 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use flitbar_core::field::{Move, TextField};
 use flitbar_core::motion::Motion;
 use flitbar_core::settings::{Hotkey, Settings};
+use flitbar_core::tools::Tool;
 use flitbar_index::{FileQuery, Speed};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -34,7 +35,7 @@ use crate::search::{Action, Command, Row, Search};
 use crate::store::Store;
 use crate::theme::{Metrics, Theme};
 use crate::tray::{self, Choice};
-use crate::{autostart, open, ports, windows_search};
+use crate::{autostart, open, ports, selection, tools, windows_search};
 
 pub const CLASS: PCWSTR = w!("FlitbarWindow");
 /// Posted by a second start of Flitbar.
@@ -80,6 +81,8 @@ struct App {
     files: Option<Files>,
     /// The number of the newest file search.
     file_search: usize,
+    /// Counts how often the selection in Explorer was asked for, so late answers can be told apart.
+    selection_asked: u64,
     home: String,
     field: TextField,
     rows: Vec<Row>,
@@ -153,6 +156,7 @@ pub fn run(bench: Option<Bench>) -> Result<()> {
         icons_asked: HashSet::new(),
         files: None,
         file_search: 0,
+        selection_asked: 0,
         home: std::env::var("USERPROFILE").unwrap_or_default(),
         field: TextField::default(),
         rows: Vec::new(),
@@ -501,6 +505,7 @@ impl App {
     }
 
     fn show(&mut self) {
+        self.ask_selection();
         self.place();
         self.caret = true;
         self.gear = false;
@@ -540,6 +545,8 @@ impl App {
             return;
         }
         self.visible = false;
+        self.selection_asked += 1;
+        self.search.selection.clear();
         self.hidden = Instant::now();
         // SAFETY: calls on our own window.
         unsafe {
@@ -547,6 +554,23 @@ impl App {
             let _ = ShowWindow(self.window, SW_HIDE);
         }
         self.prepare();
+    }
+
+    /// Has to come before Flitbar takes the focus. The answer follows while the window already opens.
+    fn ask_selection(&mut self) {
+        if self.visible || self.bench.is_some() {
+            return;
+        }
+        let Some(source) = selection::source() else { return };
+        self.selection_asked += 1;
+        let (number, sender, window) = (self.selection_asked, self.loaded.0.clone(), self.window.0 as isize);
+        std::thread::spawn(move || {
+            let items = selection::read(source);
+            if !items.is_empty() && sender.send(Loaded::Selection(number, items)).is_ok() {
+                // SAFETY: posting to a window that is gone fails without side effects.
+                let _ = unsafe { PostMessageW(Some(HWND(window as _)), LOADED, WPARAM(0), LPARAM(0)) };
+            }
+        });
     }
 
     fn start_files(&mut self) {
@@ -625,6 +649,12 @@ impl App {
                 Loaded::Files(number, hits) => {
                     if number == self.file_search && self.search.files != hits {
                         self.search.files = hits;
+                        redraw = true;
+                    }
+                }
+                Loaded::Selection(number, items) => {
+                    if number == self.selection_asked {
+                        self.search.selection = items;
                         redraw = true;
                     }
                 }
@@ -749,10 +779,14 @@ impl App {
             }
             let Some(renderer) = &mut self.renderer else { return };
             let (cursor, selection) = self.field.utf16();
+            let selected = flitbar_core::tools::describe(&self.search.selection);
+            let placeholder = selected.map(|name| format!("What to do with {name}?"));
             let row = self.rows.get(self.selected);
             let view = View {
                 text: self.field.text(),
-                placeholder: if self.settings.files.enabled {
+                placeholder: if let Some(placeholder) = &placeholder {
+                    placeholder
+                } else if self.settings.files.enabled {
                     "Search apps, projects and files"
                 } else {
                     "Search apps and projects"
@@ -903,6 +937,16 @@ impl App {
                 }
             }
             Action::Run(command) => return self.command(command),
+            Action::Tool(Tool::CopyPath) => {
+                let paths: Vec<&str> = self.search.selection.iter().map(|item| item.path.as_str()).collect();
+                if let Err(error) = open::copy(self.window, &paths.join("\r\n")) {
+                    return self.note(&error.message());
+                }
+            }
+            Action::Tool(tool) => {
+                let items = self.search.selection.clone();
+                self.start(move || tools::run(tool, &items));
+            }
             Action::App(target) => {
                 self.start(move || open::shell(&format!(r"shell:AppsFolder\{target}"), elevated));
             }
