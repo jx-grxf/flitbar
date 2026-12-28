@@ -43,6 +43,9 @@ pub enum Icon {
     Glyph(char),
 }
 
+/// Matches scoring less than this share of the best one are left out.
+const WEAKEST_PERCENT: i32 = 65;
+
 const CALCULATOR: Icon = Icon::Glyph('\u{E8EF}');
 const CODE: Icon = Icon::Glyph('\u{E943}');
 const GEAR: Icon = Icon::Glyph('\u{E713}');
@@ -119,12 +122,14 @@ impl Search {
 
     fn matches(&mut self, text: &str, limit: usize, now: u64) -> Vec<Row> {
         let query = Query::new(text);
-        let mut found: Vec<(i32, Row)> = Vec::new();
+        // Match score, bonus, row.
+        let mut found: Vec<(i32, i32, Row)> = Vec::new();
         for entry in &self.entries {
             if let Some(score) = self.scorer.score(&query, &entry.name) {
+                let learned = self.history.bonus(text, &entry.target, now);
                 // Between equal names most people mean the app.
                 let app = if entry.kind == Kind::App { 24 } else { 0 };
-                found.push((score + app + self.history.bonus(text, &entry.target, now), entry_row(entry)));
+                found.push((score, learned + app, entry_row(entry)));
             }
         }
         for (name, command) in COMMANDS {
@@ -132,12 +137,15 @@ impl Search {
             if text.chars().count() >= 3
                 && let Some(score) = self.scorer.score(&query, name)
             {
-                found.push((score - 40, Row::new(name.into(), "Flitbar", "Run", GEAR, Action::Run(command))));
+                found.push((score, -40, Row::new(name.into(), "Flitbar", "Run", GEAR, Action::Run(command))));
             }
         }
-        found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
+        // Next to a good match, letters scattered over a long name are only noise.
+        let best = found.iter().map(|(score, ..)| *score).max().unwrap_or(0);
+        found.retain(|(score, bonus, _)| score * 100 >= best * WEAKEST_PERCENT || *bonus > 24);
+        found.sort_by(|a, b| (b.0 + b.1).cmp(&(a.0 + a.1)).then_with(|| a.2.title.cmp(&b.2.title)));
         found.truncate(limit);
-        let rows = found.into_iter().map(|(_, mut row)| {
+        let rows = found.into_iter().map(|(.., mut row)| {
             row.positions = self.scorer.positions(&query, &row.title);
             row
         });
@@ -218,6 +226,17 @@ mod tests {
         assert_eq!(search.rows("te", Start::Bar, 8, 100)[0].title, "Terminal");
         search.history.record("te", "teams", 100);
         assert_eq!(search.rows("te", Start::Bar, 8, 100)[0].title, "Microsoft Teams");
+    }
+
+    #[test]
+    fn scattered_letters_disappear_next_to_a_good_match() {
+        let mut search = search();
+        let app = |name: &str| Entry { kind: Kind::App, name: name.into(), target: name.into() };
+        search.entries = vec![app("BeamNG.drive"), app("Debuggable Package Manager")];
+        let titles = |search: &mut Search| search.rows("beam", Start::Bar, 8, 100).len();
+        assert_eq!(titles(&mut search), 2, "the game and the web");
+        search.history.record("beam", "Debuggable Package Manager", 100);
+        assert_eq!(titles(&mut search), 3);
     }
 
     #[test]
