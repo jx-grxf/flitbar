@@ -49,6 +49,8 @@ pub struct Pixels {
 }
 
 pub enum Loaded {
+    /// What is selected in Explorer, and which question it answers.
+    Selection(u64, Vec<flitbar_core::tools::Item>),
     Entries(Vec<Entry>),
     Icon(String, Pixels),
     /// Results of the file search with this number.

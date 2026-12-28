@@ -1,6 +1,7 @@
 use flitbar_core::history::History;
 use flitbar_core::matching::{Query, Scorer};
 use flitbar_core::settings::{Look, Start};
+use flitbar_core::tools::{self, Item, Tool};
 use flitbar_core::{calc, convert};
 use flitbar_index::Hit;
 
@@ -42,6 +43,7 @@ pub enum Action {
     EndProcess { port: u16, id: u32 },
     Web(String),
     Run(Command),
+    Tool(Tool),
     Nothing,
 }
 
@@ -124,6 +126,8 @@ pub struct Search {
     pub history: History,
     /// Files found for the current text.
     pub files: Vec<Hit>,
+    /// What was selected in Explorer when Flitbar opened.
+    pub selection: Vec<Item>,
     /// What Enter does with a repository.
     pub repository_hint: &'static str,
     scorer: Scorer,
@@ -131,13 +135,25 @@ pub struct Search {
 
 impl Search {
     pub fn new(history: History) -> Self {
-        Self { entries: Vec::new(), history, files: Vec::new(), repository_hint: "Open", scorer: Scorer::default() }
+        Self {
+            entries: Vec::new(),
+            history,
+            files: Vec::new(),
+            selection: Vec::new(),
+            repository_hint: "Open",
+            scorer: Scorer::default(),
+        }
     }
 
     pub fn rows(&mut self, text: &str, start: Start, limit: usize, now: u64) -> Vec<Row> {
         let text = text.trim();
         if text.is_empty() {
-            return if start == Start::Recent { self.favourites(now) } else { Vec::new() };
+            let mut rows: Vec<Row> = tools::fitting(&self.selection).into_iter().map(tool_row).collect();
+            if start == Start::Recent {
+                rows.extend(self.favourites(now));
+            }
+            rows.truncate(limit);
+            return rows;
         }
         if let Some(port) = text.strip_prefix(':').filter(|port| port.chars().all(|c| c.is_ascii_digit())) {
             return port_rows(port, limit);
@@ -171,6 +187,12 @@ impl Search {
                 // Between equal names most people mean the app.
                 let app = if entry.kind == Kind::App { 24 } else { 0 };
                 found.push((score, learned + app, self.entry_row(entry)));
+            }
+        }
+        for tool in tools::fitting(&self.selection) {
+            if let Some(score) = self.scorer.score(&query, tool.name()).max(self.scorer.score(&query, tool.words())) {
+                // Whoever selects something first most likely means that.
+                found.push((score, 60, tool_row(tool)));
             }
         }
         for (name, words, command) in COMMANDS {
@@ -231,6 +253,19 @@ impl Search {
         };
         Row::new(entry.name.clone(), detail, hint, Icon::Shell, action)
     }
+}
+
+fn tool_row(tool: Tool) -> Row {
+    let icon = Icon::Glyph(match tool {
+        Tool::Smaller => '\u{E73F}',
+        Tool::Jpeg | Tool::Png => '\u{E8B9}',
+        Tool::Pdf => '\u{EA90}',
+        Tool::Extract => '\u{E838}',
+        Tool::Zip => '\u{F012}',
+        Tool::CopyPath => '\u{E8C8}',
+    });
+    let hint = if tool == Tool::CopyPath { "Copy" } else { "Create" };
+    Row::new(tool.name().into(), tool.detail(), hint, icon, Action::Tool(tool))
 }
 
 /// Which characters of a file name the words of the search are, sorted.
@@ -350,6 +385,22 @@ mod tests {
     fn words_are_marked_in_file_names() {
         assert_eq!(word_positions("Über Rechnung.pdf", "über *.PDF"), [0, 1, 2, 3, 13, 14, 15, 16]);
         assert!(word_positions("a", "long word").is_empty());
+    }
+
+    #[test]
+    fn a_selection_brings_its_tools() {
+        let mut search = search();
+        search.selection = vec![Item { path: r"C:\photo.heic".into(), folder: false }];
+        let first = |search: &mut Search, text| search.rows(text, Start::Recent, 8, 100)[0].action.clone();
+        assert_eq!(first(&mut search, ""), Action::Tool(Tool::Smaller));
+        for (text, tool) in
+            [("jpg", Tool::Jpeg), ("als pdf", Tool::Pdf), ("kleiner", Tool::Smaller), ("zip", Tool::Zip)]
+        {
+            assert_eq!(first(&mut search, text), Action::Tool(tool), "{text}");
+        }
+        assert_eq!(first(&mut search, "terminal"), Action::App("terminal".into()));
+        search.selection.clear();
+        assert!(search.rows("", Start::Bar, 8, 100).is_empty());
     }
 
     #[test]

@@ -7,3 +7,4 @@ pub mod history;
 pub mod matching;
 pub mod motion;
 pub mod settings;
+pub mod tools;
