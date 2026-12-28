@@ -19,7 +19,7 @@ jobs:
           if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "tag $env:GITHUB_REF_NAME does not match $version" }
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --workspace --locked
-      - run: choco install innosetup --version 6.7.3 --yes --no-progress
+      - run: ./packaging/install-inno-setup.ps1
       - run: ./packaging/build.ps1
       - name: Publish
         env:
