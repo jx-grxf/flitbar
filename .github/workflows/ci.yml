@@ -16,6 +16,7 @@ jobs:
   test:
     runs-on: windows-latest
     timeout-minutes: 20
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -37,7 +38,8 @@ jobs:
           ./packaging/build.ps1
           $silent = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
           $setup = (Get-ChildItem target\installer\*-setup.exe).FullName
-          Start-Process $setup -ArgumentList $silent -Wait
+          # `-Wait` would also wait for the Flitbar the installer starts, which never ends by itself.
+          if (-not (Start-Process $setup -ArgumentList $silent -PassThru).WaitForExit(60000)) { throw 'The installer hangs' }
           $folder = "$env:LOCALAPPDATA\Programs\Flitbar"
           Start-Sleep 3
           if (-not (Get-Process flitbar -ErrorAction SilentlyContinue)) { throw 'Flitbar does not run after installing' }
