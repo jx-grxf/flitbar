@@ -1,6 +1,6 @@
 //! Runs the tools for selected files. They only ever create new files, next to the old ones.
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -25,12 +25,14 @@ const PAPER: u32 = 2800;
 ///
 /// Windows keeps its picture codecs loaded, which would cost Flitbar more than 200 MB for good. A broken file
 /// also cannot take Flitbar down with it.
-pub fn run(tool: Tool, items: &[Item]) -> Outcome<()> {
+///
+/// `step` hears how many of the items are done.
+pub fn run(tool: Tool, items: &[Item], step: &dyn Fn(usize)) -> Outcome<()> {
     let program = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut child = Command::new(program)
         .arg("--tool")
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| error.to_string())?;
@@ -39,6 +41,10 @@ pub fn run(tool: Tool, items: &[Item]) -> Outcome<()> {
     if let Some(mut input) = child.stdin.take() {
         // If the process is gone already, its exit code tells.
         let _ = input.write_all(write_job(tool, items).as_bytes());
+    }
+    if let Some(steps) = child.stdout.take() {
+        let numbers = BufReader::new(steps).lines().map_while(Result::ok).filter_map(|line| line.parse().ok());
+        numbers.for_each(step);
     }
     let output = child.wait_with_output().map_err(|error| error.to_string())?;
     if output.status.success() {
@@ -93,7 +99,12 @@ fn work(tool: Tool, items: &[Item], created: &mut Vec<String>) -> Outcome<()> {
         Tool::Pdf => {
             let pages: Outcome<Vec<Page>> = items
                 .iter()
-                .map(|item| images::convert(&item.path, Format::Jpeg, PAPER))
+                .enumerate()
+                .map(|(index, item)| {
+                    let picture = images::convert(&item.path, Format::Jpeg, PAPER);
+                    tell(index + 1);
+                    picture
+                })
                 .map(|picture| picture.map(|Encoded { bytes, width, height }| Page { jpeg: bytes, width, height }))
                 .collect();
             let (folder, name) = target(items, "Pictures");
@@ -133,18 +144,24 @@ fn work(tool: Tool, items: &[Item], created: &mut Vec<String>) -> Outcome<()> {
             created.push(folder);
             Ok(())
         }),
-        // Needs the clipboard, so the window does it.
-        Tool::CopyPath => Ok(()),
+        // The window does these itself.
+        Tool::CopyPath | Tool::Shelf => Ok(()),
     }
 }
 
 /// Goes on after a failure and tells about the first one.
 fn each(items: &[Item], mut job: impl FnMut(&str) -> Outcome<()>) -> Outcome<()> {
     let mut result = Ok(());
-    for item in items {
+    for (index, item) in items.iter().enumerate() {
         result = result.and(job(&item.path));
+        tell(index + 1);
     }
     result
+}
+
+/// Reports to `run`. If Flitbar is gone nobody listens, but the work goes on.
+fn tell(done: usize) {
+    let _ = writeln!(std::io::stdout(), "{done}");
 }
 
 /// Where one new file for all items goes, and its name.

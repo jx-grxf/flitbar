@@ -4,6 +4,7 @@
 mod autostart;
 mod bench;
 mod canvas;
+mod card;
 mod catalog;
 mod files;
 mod images;

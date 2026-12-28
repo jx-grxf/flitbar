@@ -15,6 +15,7 @@ dependencies = [
  "flitbar-core",
  "flitbar-index",
  "windows",
+ "windows-core",
  "windows-numerics",
  "winresource",
 ]

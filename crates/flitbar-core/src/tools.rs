@@ -14,6 +14,7 @@ pub enum Tool {
     Png,
     Pdf,
     Extract,
+    Shelf,
     Zip,
     CopyPath,
 }
@@ -21,7 +22,8 @@ pub enum Tool {
 const IMAGES: [&str; 11] = ["jpg", "jpeg", "png", "heic", "heif", "webp", "avif", "bmp", "gif", "tif", "tiff"];
 const ARCHIVES: [&str; 6] = ["zip", "7z", "rar", "tar", "gz", "tgz"];
 
-const ALL: [Tool; 7] = [Tool::Smaller, Tool::Jpeg, Tool::Png, Tool::Pdf, Tool::Extract, Tool::Zip, Tool::CopyPath];
+const ALL: [Tool; 8] =
+    [Tool::Smaller, Tool::Jpeg, Tool::Png, Tool::Pdf, Tool::Extract, Tool::Shelf, Tool::Zip, Tool::CopyPath];
 
 /// A job as text, for the process that does it. Windows allows no line breaks in paths.
 pub fn write_job(tool: Tool, items: &[Item]) -> String {
@@ -49,6 +51,7 @@ impl Tool {
             Self::Png => "Convert to PNG",
             Self::Pdf => "Save as PDF",
             Self::Extract => "Extract",
+            Self::Shelf => "Put on shelf",
             Self::Zip => "Compress to ZIP",
             Self::CopyPath => "Copy path",
         }
@@ -62,6 +65,7 @@ impl Tool {
             Self::Png => "als png umwandeln",
             Self::Pdf => "als pdf speichern",
             Self::Extract => "entpacken unzip",
+            Self::Shelf => "in ablage legen merken",
             Self::Zip => "zippen komprimieren archiv",
             Self::CopyPath => "pfad kopieren",
         }
@@ -74,6 +78,7 @@ impl Tool {
             Self::Png => "Without loss",
             Self::Pdf => "One page per picture",
             Self::Extract => "Into a new folder",
+            Self::Shelf => "To drag it out elsewhere",
             Self::Zip | Self::CopyPath => "",
         }
     }
@@ -99,7 +104,7 @@ pub fn fitting(items: &[Item]) -> Vec<Tool> {
     if all(&ARCHIVES) {
         tools.push(Tool::Extract);
     }
-    tools.extend([Tool::Zip, Tool::CopyPath]);
+    tools.extend([Tool::Shelf, Tool::Zip, Tool::CopyPath]);
     tools
 }
 
@@ -231,11 +236,11 @@ mod tests {
     #[test]
     fn only_tools_that_fit_all_items_are_offered() {
         use Tool::*;
-        assert_eq!(fitting(&items(&[r"C:\a.HEIC"])), [Smaller, Jpeg, Png, Pdf, Zip, CopyPath]);
-        assert_eq!(fitting(&items(&[r"C:\a.jpg", r"C:\b.JPEG"])), [Smaller, Png, Pdf, Zip, CopyPath]);
-        assert_eq!(fitting(&items(&[r"C:\a.jpg", r"C:\b.txt"])), [Zip, CopyPath]);
-        assert_eq!(fitting(&items(&[r"C:\a.jpg", r"C:\dir"])), [Zip, CopyPath]);
-        assert_eq!(fitting(&items(&[r"C:\a.7z"])), [Extract, Zip, CopyPath]);
+        assert_eq!(fitting(&items(&[r"C:\a.HEIC"])), [Smaller, Jpeg, Png, Pdf, Shelf, Zip, CopyPath]);
+        assert_eq!(fitting(&items(&[r"C:\a.jpg", r"C:\b.JPEG"])), [Smaller, Png, Pdf, Shelf, Zip, CopyPath]);
+        assert_eq!(fitting(&items(&[r"C:\a.jpg", r"C:\b.txt"])), [Shelf, Zip, CopyPath]);
+        assert_eq!(fitting(&items(&[r"C:\a.jpg", r"C:\dir"])), [Shelf, Zip, CopyPath]);
+        assert_eq!(fitting(&items(&[r"C:\a.7z"])), [Extract, Shelf, Zip, CopyPath]);
         assert!(fitting(&[]).is_empty());
     }
 
